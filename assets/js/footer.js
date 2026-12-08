@@ -27,7 +27,7 @@
           <a href="https://twitter.com/RoshniAssoc" target="_blank" rel="noopener" class="social-link twitter" title="Twitter / X" aria-label="Twitter">
             <i class="fab fa-twitter"></i>
           </a>
-          <a href="https://www.instagram.com/roshni.association/" target="_blank" rel="noopener" class="social-link instagram" title="Instagram" aria-label="Instagram">
+          <a href="https://www.instagram.com/roshniassociatiopk/" target="_blank" rel="noopener" class="social-link instagram" title="Instagram" aria-label="Instagram">
             <i class="fab fa-instagram"></i>
           </a>
           <a href="https://www.youtube.com/@RoshniAssociation" target="_blank" rel="noopener" class="social-link youtube" title="YouTube" aria-label="YouTube">

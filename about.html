@@ -227,29 +227,36 @@ function renderTeamCards(category) {
     return;
   }
 
-  const badgeConfig = {
-    board: { label: 'Board of Trustees', color: '#1E40AF', bg: '#DBEAFE' },
-    living: { label: 'Community Living', color: '#EA580C', bg: '#FFEDD5' },
-    staff: { label: 'Master Staff / Teachers', color: '#16A34A', bg: '#DCFCE7' }
-  };
+  const escapeHtml = (str) => String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 
   container.innerHTML = filtered.map(m => {
-    const b = badgeConfig[m.category] || { label: m.category, color: '#1E40AF', bg: '#DBEAFE' };
+    const imgSrc = m.image || '/assets/images/roshni_logo.jpg';
+    const pdfHref = m.pdfUrl ? `/api/team/${encodeURIComponent(m.id)}/pdf` : '';
     return `
       <div class="card" style="padding:2rem;text-align:center;display:flex;flex-direction:column;justify-content:space-between;position:relative;" data-reveal>
         <div>
           <div style="display:flex;justify-content:center;margin-bottom:1.25rem;">
-            <img src="${m.image || '/assets/images/roshni_logo.jpg'}" alt="${m.name}"
-              style="width:90px;height:90px;border-radius:50%;object-fit:cover;box-shadow:0 6px 18px rgba(30,64,175,0.15);border:3px solid #fff;background:#fff;"
+            <img src="${escapeHtml(imgSrc)}" alt="${escapeHtml(m.name)}"
+              style="width:100px;height:100px;border-radius:50%;object-fit:cover;box-shadow:0 6px 18px rgba(30,64,175,0.15);border:3px solid #fff;background:#fff;"
               onerror="this.src='/assets/images/roshni_logo.jpg'">
           </div>
-          <span style="display:inline-block;padding:0.25rem 0.75rem;border-radius:9999px;font-size:0.75rem;font-weight:700;color:${b.color};background:${b.bg};margin-bottom:0.6rem;">
-            ${b.label}
-          </span>
-          <h3 style="font-size:1.2rem;font-weight:700;color:#1E3A8A;margin-bottom:0.25rem;">${m.name}</h3>
-          <p style="color:#F97316;font-size:0.85rem;font-weight:700;margin-bottom:0.75rem;">${m.role}</p>
-          <p style="color:#64748B;font-size:0.88rem;line-height:1.6;margin:0;">${m.bio || ''}</p>
+          <h3 style="font-size:1.2rem;font-weight:700;color:#1E3A8A;margin-bottom:0.25rem;">${escapeHtml(m.name)}</h3>
+          <p style="color:#F97316;font-size:0.85rem;font-weight:700;margin-bottom:0.75rem;">${escapeHtml(m.role)}</p>
+          ${m.bio ? `<p style="color:#64748B;font-size:0.88rem;line-height:1.6;margin:0;">${escapeHtml(m.bio)}</p>` : ''}
         </div>
+        ${pdfHref ? `
+          <div style="margin-top:1.25rem;">
+            <a href="${pdfHref}" target="_blank" rel="noopener noreferrer" class="btn-gradient"
+              style="display:inline-flex;align-items:center;gap:0.45rem;padding:0.55rem 1.35rem;border-radius:9999px;font-size:0.82rem;font-weight:700;text-decoration:none;">
+              View More <i class="fas fa-arrow-up-right-from-square" style="font-size:0.75rem;"></i>
+            </a>
+          </div>
+        ` : ''}
       </div>
     `;
   }).join('');

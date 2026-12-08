@@ -69,6 +69,7 @@ const teamSchema = new mongoose.Schema({
   category:  { type: String, default: 'staff' }, // board | living | staff
   bio:       { type: String, default: '' },
   image:     { type: String, default: '/assets/images/roshni_logo.jpg' },
+  pdfUrl:    { type: String, default: '' },
   createdAt: { type: Date, default: Date.now },
 });
 

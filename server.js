@@ -305,25 +305,94 @@ app.delete('/api/milestones/:id', async (req, res) => {
 });
 
 // 4b. Team & Profiles CRUD
+function sanitizeTeamListForResponse(list) {
+  return (list || []).map(item => ({
+    ...item,
+    pdfUrl: (item.pdfUrl && item.pdfUrl.startsWith('data:')) ? `/api/team/${item.id}/pdf` : (item.pdfUrl || '')
+  }));
+}
+
 app.get('/api/team', async (req, res) => {
   try {
-    if (isMongoReady()) return res.json(await Team.find().sort({ createdAt: -1 }).lean());
+    if (isMongoReady()) {
+      const list = await Team.find().sort({ createdAt: -1 }).lean();
+      return res.json(sanitizeTeamListForResponse(list));
+    }
   } catch(e) { console.error('[Team GET]', e.message); }
-  res.json(readData('team.json'));
+  res.json(sanitizeTeamListForResponse(readData('team.json')));
+});
+
+app.get('/api/team/:id/pdf', async (req, res) => {
+  const id = Number(req.params.id);
+  let item = null;
+  try {
+    if (isMongoReady()) item = await Team.findOne({ id }).lean();
+  } catch(e) {}
+  if (!item) {
+    const list = readData('team.json');
+    item = list.find(t => t.id === id);
+  }
+  if (!item || !item.pdfUrl) return res.status(404).send('Profile PDF document not found');
+
+  if (item.pdfUrl.startsWith('data:')) {
+    const matches = item.pdfUrl.match(/^data:application\/pdf;base64,(.+)$/);
+    const buf = matches ? Buffer.from(matches[1], 'base64') : Buffer.from(item.pdfUrl.split(',')[1] || '', 'base64');
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `inline; filename="${(item.name || 'profile').replace(/[^a-zA-Z0-9_-]/g, '_')}_profile.pdf"`);
+    return res.send(buf);
+  }
+  res.redirect(item.pdfUrl);
 });
 
 app.post('/api/team', async (req, res) => {
-  const { name, role, category, bio, image } = req.body;
+  const { name, role, category, bio, image, pdfUrl } = req.body;
   if (!name || !role) return res.status(400).json({ ok: false, error: 'Name and role are required.' });
-  const doc = { id: Date.now(), name: String(name).trim(), role: String(role).trim(), category: category || 'staff', bio: bio ? String(bio).trim() : '', image: image ? String(image).trim() : '/assets/images/roshni_logo.jpg', createdAt: new Date() };
+  const doc = {
+    id: Date.now(),
+    name: String(name).trim(),
+    role: String(role).trim(),
+    category: category || 'staff',
+    bio: bio ? String(bio).trim() : '',
+    image: image ? String(image).trim() : '/assets/images/roshni_logo.jpg',
+    pdfUrl: pdfUrl ? String(pdfUrl).trim() : '',
+    createdAt: new Date()
+  };
   try {
     if (isMongoReady()) {
       const saved = await Team.create(doc);
-      return res.status(201).json({ ok: true, data: saved.toObject() });
+      return res.status(201).json({ ok: true, data: sanitizeTeamListForResponse([saved.toObject()])[0] });
     }
   } catch(e) { console.error('[Team POST]', e.message); }
   const list = readData('team.json'); list.push(doc); writeData('team.json', list);
-  res.status(201).json({ ok: true, data: doc });
+  res.status(201).json({ ok: true, data: sanitizeTeamListForResponse([doc])[0] });
+});
+
+app.put('/api/team/:id', async (req, res) => {
+  const id = Number(req.params.id);
+  const { name, role, category, bio, image, pdfUrl } = req.body;
+  if (!name || !role) return res.status(400).json({ ok: false, error: 'Name and role are required.' });
+  const updateFields = {
+    name: String(name).trim(),
+    role: String(role).trim(),
+    category: category || 'staff',
+    bio: bio ? String(bio).trim() : '',
+    image: image ? String(image).trim() : '/assets/images/roshni_logo.jpg'
+  };
+  const trimmedPdf = pdfUrl !== undefined ? String(pdfUrl).trim() : '';
+  // Preserve existing stored Data URI if the edit form kept the virtual /api/team/:id/pdf path
+  if (trimmedPdf !== `/api/team/${id}/pdf`) {
+    updateFields.pdfUrl = trimmedPdf;
+  }
+  try {
+    if (isMongoReady()) {
+      const updated = await Team.findOneAndUpdate({ id }, { $set: updateFields }, { new: true }).lean();
+      if (updated) return res.json({ ok: true, data: sanitizeTeamListForResponse([updated])[0] });
+    }
+  } catch(e) { console.error('[Team PUT]', e.message); }
+  let list = readData('team.json');
+  list = list.map(t => t.id === id ? { ...t, ...updateFields } : t);
+  writeData('team.json', list);
+  res.json({ ok: true });
 });
 
 app.delete('/api/team/:id', async (req, res) => {
@@ -1143,46 +1212,79 @@ app.get('/admin', (req, res) => {
           <p style="color:#64748B;font-size:0.88rem;margin:0;">Add authentic profiles of Board members, workshop master staff, and residential house parents living with special friends. Displays dynamically on the About Us page.</p>
         </div>
 
-        <!-- Add Profile Form -->
+        <!-- Add / Edit Profile Form -->
         <div style="background:#F8FAFC;border:1px solid #E2E8F0;border-radius:1rem;padding:1.5rem;margin-bottom:2rem;">
-          <h3 style="font-size:1rem;font-weight:700;color:#1E3A8A;margin-bottom:1rem;"><i class="fas fa-user-plus" style="color:#F97316;"></i> Add Person Profile</h3>
+          <h3 id="teamFormHeading" style="font-size:1rem;font-weight:700;color:#1E3A8A;margin-bottom:1rem;"><i class="fas fa-user-plus" style="color:#F97316;"></i> Add Person Profile</h3>
           <form id="formAddTeam" onsubmit="handleAddTeam(event)">
+            <input type="hidden" id="teamEditId" value="">
             <div class="form-grid">
               <div class="form-group" style="margin:0;">
                 <label>Full Name *</label>
-                <input type="text" name="name" required placeholder="e.g. Dr. Shahida Perveen" class="form-control">
+                <input type="text" id="teamNameInput" name="name" required placeholder="e.g. Dr. Shahida Perveen" class="form-control">
               </div>
               <div class="form-group" style="margin:0;">
                 <label>Designation / Role *</label>
-                <input type="text" name="role" required placeholder="e.g. General Secretary / House Mother" class="form-control">
+                <input type="text" id="teamRoleInput" name="role" required placeholder="e.g. General Secretary / House Mother" class="form-control">
               </div>
               <div class="form-group" style="margin:0;">
                 <label>Category *</label>
-                <select name="category" class="form-control">
+                <select id="teamCategoryInput" name="category" class="form-control">
                   <option value="board">🏛️ Board of Trustees / Governance</option>
                   <option value="living">🏡 Community Living / House Parents</option>
                   <option value="staff">🛠️ Master Craftspeople &amp; Teachers / Staff</option>
                 </select>
               </div>
+            </div>
+
+            <div class="form-grid" style="margin-top:1rem;">
               <div class="form-group" style="margin:0;">
-                <label>Photo URL or File</label>
-                <input type="text" name="image" placeholder="/assets/images/roshni_logo.jpg" class="form-control">
+                <label>Profile Picture (Upload from Device or Paste URL)</label>
+                <div style="display:flex;gap:0.75rem;align-items:center;margin-bottom:0.5rem;flex-wrap:wrap;">
+                  <input type="file" id="file-team-photo" accept="image/*" style="display:none;" onchange="handleTeamPhotoUpload(this)">
+                  <button type="button" onclick="document.getElementById('file-team-photo').click()" class="btn-gradient" style="padding:0.5rem 1.15rem;border-radius:9999px;font-size:0.8rem;font-weight:700;">
+                    <i class="fas fa-camera" style="margin-right:4px;"></i> Upload Profile Picture
+                  </button>
+                  <div id="teamPhotoPreview" style="display:inline-flex;align-items:center;"></div>
+                  <span id="teamPhotoStatus" style="font-size:0.75rem;color:#1E40AF;font-weight:600;"></span>
+                </div>
+                <input type="text" id="teamImageInput" name="image" placeholder="/assets/images/roshni_logo.jpg or upload photo above" class="form-control">
+              </div>
+
+              <div class="form-group" style="margin:0;">
+                <label>Detailed Profile PDF (Optional - Opens on "View More")</label>
+                <div style="display:flex;gap:0.5rem;align-items:center;margin-bottom:0.5rem;flex-wrap:wrap;">
+                  <input type="file" id="file-team-pdf" accept=".pdf,application/pdf" style="display:none;" onchange="handleTeamPdfUpload(this)">
+                  <button type="button" onclick="document.getElementById('file-team-pdf').click()" style="background:#EF4444;color:#fff;border:none;padding:0.5rem 1.15rem;border-radius:9999px;font-weight:700;font-size:0.8rem;cursor:pointer;display:inline-flex;align-items:center;gap:6px;">
+                    <i class="fas fa-file-pdf"></i> Upload PDF File
+                  </button>
+                  <button type="button" id="btnClearTeamPdf" onclick="clearTeamPdf()" style="display:none;background:#E2E8F0;color:#334155;border:none;padding:0.45rem 0.9rem;border-radius:9999px;font-weight:600;font-size:0.75rem;cursor:pointer;">
+                    Clear PDF
+                  </button>
+                  <span id="teamPdfStatus" style="font-size:0.75rem;color:#16A34A;font-weight:600;"></span>
+                </div>
+                <input type="text" id="teamPdfInput" name="pdfUrl" placeholder="Upload PDF above or paste PDF URL" class="form-control">
               </div>
             </div>
-            <div class="form-group">
-              <label>Biography / Contribution Details *</label>
-              <textarea name="bio" rows="2" required placeholder="Brief description of experience, dedication, and care role in Roshni Association..." class="form-control"></textarea>
+
+            <div class="form-group" style="margin-top:1rem;">
+              <label>Brief Summary *</label>
+              <textarea id="teamBioInput" name="bio" rows="2" required placeholder="Brief introduction shown on the About Us card (full details go in the uploaded PDF)..." class="form-control"></textarea>
             </div>
-            <button type="submit" class="btn-submit" style="width:auto;padding:0.75rem 2rem;">
-              <i class="fas fa-save" style="margin-right:6px;"></i> Save Profile
-            </button>
+            <div style="display:flex;gap:0.75rem;align-items:center;flex-wrap:wrap;">
+              <button type="submit" id="btnSaveTeam" class="btn-submit" style="width:auto;padding:0.75rem 2rem;">
+                <i class="fas fa-save" style="margin-right:6px;"></i> Save Profile
+              </button>
+              <button type="button" id="btnCancelTeamEdit" onclick="resetTeamForm()" style="display:none;background:#E2E8F0;color:#334155;border:none;padding:0.75rem 1.4rem;border-radius:0.75rem;font-weight:700;cursor:pointer;">
+                Cancel Edit
+              </button>
+            </div>
           </form>
         </div>
 
         <div style="overflow-x:auto;">
           <table class="data-table">
             <thead>
-              <tr><th>Photo</th><th>Name</th><th>Role</th><th>Category</th><th>Bio / Role Summary</th><th>Action</th></tr>
+              <tr><th>Photo</th><th>Name</th><th>Designation</th><th>Category</th><th>Brief</th><th>PDF Profile</th><th>Action</th></tr>
             </thead>
             <tbody id="teamTableBody"></tbody>
           </table>
@@ -2177,9 +2279,14 @@ app.get('/admin', (req, res) => {
           living: 'badge-orange',
           staff: 'badge-green'
         };
+        window._adminTeamList = team || [];
         const teamBody = document.getElementById('teamTableBody');
         if (teamBody) {
-          teamBody.innerHTML = team.map(t => \`
+          teamBody.innerHTML = (team || []).map(t => {
+            const pdfCell = t.pdfUrl
+              ? \`<a href="/api/team/\${t.id}/pdf" target="_blank" style="color:#EF4444;font-weight:700;display:inline-flex;align-items:center;gap:4px;"><i class="fas fa-file-pdf"></i> View PDF</a>\`
+              : '<span style="color:#94A3B8;">No PDF</span>';
+            return \`
             <tr>
               <td>
                 <img src="\${t.image || '/assets/images/roshni_logo.jpg'}" style="width:42px;height:42px;border-radius:50%;object-fit:cover;border:2px solid #BFDBFE;">
@@ -2188,9 +2295,18 @@ app.get('/admin', (req, res) => {
               <td>\${escapeHtml(t.role)}</td>
               <td><span class="badge \${categoryBadges[t.category] || 'badge-blue'}">\${categoryLabels[t.category] || t.category}</span></td>
               <td>\${escapeHtml(t.bio || '')}</td>
-              <td><button onclick="deleteItem('/api/team/\${t.id}')" class="btn-del"><i class="fas fa-trash"></i> Delete</button></td>
+              <td>\${pdfCell}</td>
+              <td>
+                <div style="display:flex;gap:4px;">
+                  <button type="button" onclick="editTeamMember(\${t.id})" class="btn-gradient" style="padding:0.35rem 0.65rem;font-size:0.75rem;border-radius:6px;">
+                    <i class="fas fa-edit"></i> Edit
+                  </button>
+                  <button type="button" onclick="deleteItem('/api/team/\${t.id}')" class="btn-del"><i class="fas fa-trash"></i></button>
+                </div>
+              </td>
             </tr>
-          \`).join('') || '<tr><td colspan="6" style="text-align:center;color:#94A3B8;">No team profiles recorded. Add your first above!</td></tr>';
+          \`;
+          }).join('') || '<tr><td colspan="7" style="text-align:center;color:#94A3B8;">No team profiles recorded. Add your first above!</td></tr>';
         }
 
         // Helper for admin images preview
@@ -2399,20 +2515,126 @@ app.get('/admin', (req, res) => {
         \`).join('') || '<tr><td colspan="6" style="text-align:center;color:#94A3B8;">No inquiries received yet.</td></tr>';
       }
 
+      async function handleTeamPhotoUpload(input) {
+        if (!input.files || !input.files[0]) return;
+        const file = input.files[0];
+        const statusEl = document.getElementById('teamPhotoStatus');
+        const imgInput = document.getElementById('teamImageInput');
+        const previewEl = document.getElementById('teamPhotoPreview');
+        statusEl.textContent = 'Compressing photo...';
+        try {
+          const compressedDataUri = await compressImageClient(file, 800, 0.85);
+          imgInput.value = compressedDataUri;
+          previewEl.innerHTML = '<img src="' + compressedDataUri + '" style="width:42px;height:42px;border-radius:50%;object-fit:cover;border:2px solid #1E40AF;">';
+          statusEl.textContent = '✅ Photo ready!';
+        } catch (err) {
+          console.error(err);
+          statusEl.textContent = '❌ Photo upload failed: ' + err.message;
+        }
+      }
+
+      function handleTeamPdfUpload(input) {
+        if (!input.files || !input.files[0]) return;
+        const file = input.files[0];
+        const statusEl = document.getElementById('teamPdfStatus');
+        const pdfInput = document.getElementById('teamPdfInput');
+        const clearBtn = document.getElementById('btnClearTeamPdf');
+        if (file.size > 3.2 * 1024 * 1024) {
+          alert('Please upload a PDF smaller than 3.2 MB so it can be stored safely.');
+          input.value = '';
+          return;
+        }
+        statusEl.textContent = '⏳ Reading PDF (' + file.name + ')...';
+        const reader = new FileReader();
+        reader.onload = function(ev) {
+          pdfInput.value = ev.target.result;
+          if (clearBtn) clearBtn.style.display = 'inline-block';
+          statusEl.textContent = '✅ PDF attached (' + file.name + ') — click Save Profile!';
+        };
+        reader.onerror = function() {
+          statusEl.textContent = '❌ Failed to read PDF file.';
+        };
+        reader.readAsDataURL(file);
+      }
+
+      function clearTeamPdf() {
+        const pdfInput = document.getElementById('teamPdfInput');
+        const fileEl = document.getElementById('file-team-pdf');
+        const statusEl = document.getElementById('teamPdfStatus');
+        const clearBtn = document.getElementById('btnClearTeamPdf');
+        if (pdfInput) pdfInput.value = '';
+        if (fileEl) fileEl.value = '';
+        if (statusEl) statusEl.textContent = '';
+        if (clearBtn) clearBtn.style.display = 'none';
+      }
+
+      function editTeamMember(id) {
+        const t = (window._adminTeamList || []).find(item => Number(item.id) === Number(id));
+        if (!t) return;
+        document.getElementById('teamEditId').value = t.id;
+        document.getElementById('teamNameInput').value = t.name || '';
+        document.getElementById('teamRoleInput').value = t.role || '';
+        document.getElementById('teamCategoryInput').value = t.category || 'board';
+        document.getElementById('teamImageInput').value = t.image || '';
+        document.getElementById('teamPdfInput').value = t.pdfUrl || '';
+        document.getElementById('teamBioInput').value = t.bio || '';
+
+        const prev = document.getElementById('teamPhotoPreview');
+        if (prev) {
+          prev.innerHTML = t.image ? '<img src="' + t.image + '" style="width:42px;height:42px;border-radius:50%;object-fit:cover;border:2px solid #1E40AF;">' : '';
+        }
+        document.getElementById('teamPhotoStatus').textContent = '';
+        document.getElementById('teamPdfStatus').textContent = t.pdfUrl ? '✅ Existing PDF attached (upload new to replace)' : '';
+        const clearBtn = document.getElementById('btnClearTeamPdf');
+        if (clearBtn) clearBtn.style.display = t.pdfUrl ? 'inline-block' : 'none';
+        document.getElementById('teamFormHeading').innerHTML = '<i class="fas fa-user-edit" style="color:#F97316;"></i> Edit Profile: ' + escapeHtml(t.name);
+        document.getElementById('btnSaveTeam').innerHTML = '<i class="fas fa-save" style="margin-right:6px;"></i> Update Profile';
+        document.getElementById('btnCancelTeamEdit').style.display = 'inline-block';
+
+        const formEl = document.getElementById('formAddTeam');
+        if (formEl) window.scrollTo({ top: formEl.offsetTop - 100, behavior: 'smooth' });
+      }
+
+      function resetTeamForm() {
+        const formEl = document.getElementById('formAddTeam');
+        if (formEl) formEl.reset();
+        const editId = document.getElementById('teamEditId');
+        if (editId) editId.value = '';
+        const prev = document.getElementById('teamPhotoPreview');
+        if (prev) prev.innerHTML = '';
+        const photoStat = document.getElementById('teamPhotoStatus');
+        if (photoStat) photoStat.textContent = '';
+        clearTeamPdf();
+        const heading = document.getElementById('teamFormHeading');
+        if (heading) heading.innerHTML = '<i class="fas fa-user-plus" style="color:#F97316;"></i> Add Person Profile';
+        const btn = document.getElementById('btnSaveTeam');
+        if (btn) btn.innerHTML = '<i class="fas fa-save" style="margin-right:6px;"></i> Save Profile';
+        const cancelBtn = document.getElementById('btnCancelTeamEdit');
+        if (cancelBtn) cancelBtn.style.display = 'none';
+      }
+
       async function handleAddTeam(e) {
         e.preventDefault();
         const data = Object.fromEntries(new FormData(e.target).entries());
-        const res = await fetch('/api/team', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(data)
-        });
-        if (res.ok) {
-          alert('✅ Profile added successfully! It will now appear on the About Us page.');
-          e.target.reset();
-          loadAllData();
-        } else {
-          alert('Failed to add profile.');
+        const editId = document.getElementById('teamEditId').value;
+        const url = editId ? ('/api/team/' + editId) : '/api/team';
+        const method = editId ? 'PUT' : 'POST';
+        try {
+          const res = await fetch(url, {
+            method,
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(data)
+          });
+          const json = await res.json();
+          if (res.ok && json.ok) {
+            alert(editId ? '✅ Profile updated successfully!' : '✅ Profile added successfully! It will now appear on the About Us page.');
+            resetTeamForm();
+            loadAllData();
+          } else {
+            alert('Failed to save profile: ' + (json.error || 'Server error'));
+          }
+        } catch(err) {
+          alert('Network error while saving profile: ' + err.message);
         }
       }
 
