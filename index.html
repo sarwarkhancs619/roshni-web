@@ -823,6 +823,7 @@
 
           container.innerHTML = slidesHtml + dotsHtml + navArrowsHtml;
           showHeroSlide(0);
+          if (window.reapplyDynamicSitePhotos) window.reapplyDynamicSitePhotos();
         }
       } catch (e) {
         console.warn('Hero slides dynamic fetch notice:', e);

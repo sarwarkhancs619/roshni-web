@@ -191,8 +191,10 @@ document.addEventListener('DOMContentLoaded', () => {
     'organic_farm.jpg': 'farm',
     'crafts_workshop.jpg': 'crafts'
   };
+  let lastSitePhotos = null;
   function applyMap(sitePhotos) {
     if (!sitePhotos) return;
+    lastSitePhotos = sitePhotos;
     document.querySelectorAll('img').forEach(img => {
       const dataSlot = img.getAttribute('data-site-photo');
       if (dataSlot && sitePhotos[dataSlot]) {
@@ -208,6 +210,9 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     });
   }
+  window.reapplyDynamicSitePhotos = function() {
+    if (lastSitePhotos) applyMap(lastSitePhotos);
+  };
   async function loadAndApply() {
     try {
       const cached = localStorage.getItem('roshni_site_photos');

@@ -151,7 +151,7 @@ function sanitizeImageListForApi(type, id, images, fallbackSingle) {
   const raw = Array.isArray(images) && images.length ? images : (fallbackSingle ? [fallbackSingle] : []);
   return raw.map((img, idx) => {
     if (typeof img === 'string' && img.startsWith('data:')) {
-      return `/api/media/${type}/${id}/${idx}`;
+      return `/api/media/${type}/${id}/${idx}?v=${quickVersionHash(img)}`;
     }
     return img;
   });
@@ -171,21 +171,26 @@ function sanitizeProductDoc(p) {
 
 function sanitizeHeroSlideDoc(s) {
   if (!s) return s;
-  const img = (typeof s.image === 'string' && s.image.startsWith('data:')) ? `/api/media/hero-slides/${s.id}/0` : s.image;
+  const img = (typeof s.image === 'string' && s.image.startsWith('data:'))
+    ? `/api/media/hero-slides/${s.id}/0?v=${quickVersionHash(s.image)}`
+    : s.image;
   return { ...s, image: img };
 }
 
-async function deleteStoredFileIfChunked(url) {
-  if (!url || typeof url !== 'string' || !url.startsWith('/api/files/')) return;
-  const fileId = url.replace('/api/files/', '').split('?')[0].replace(/[^a-zA-Z0-9_-]/g, '');
-  if (!fileId) return;
-  try {
-    if (isMongoReady()) await FileChunk.deleteMany({ fileId });
-  } catch (e) {}
-  try {
-    const files = fs.readdirSync(UPLOADS_FALLBACK_DIR).filter(f => f.startsWith(fileId + '.'));
-    for (const f of files) fs.unlinkSync(path.join(UPLOADS_FALLBACK_DIR, f));
-  } catch (e) {}
+async function deleteStoredFileIfChunked(urlOrList) {
+  const urls = Array.isArray(urlOrList) ? urlOrList : [urlOrList];
+  for (const url of urls) {
+    if (!url || typeof url !== 'string' || !url.startsWith('/api/files/')) continue;
+    const fileId = url.replace('/api/files/', '').split('?')[0].replace(/[^a-zA-Z0-9_-]/g, '');
+    if (!fileId) continue;
+    try {
+      if (isMongoReady()) await FileChunk.deleteMany({ fileId });
+    } catch (e) {}
+    try {
+      const files = fs.readdirSync(UPLOADS_FALLBACK_DIR).filter(f => f.startsWith(fileId + '.'));
+      for (const f of files) fs.unlinkSync(path.join(UPLOADS_FALLBACK_DIR, f));
+    } catch (e) {}
+  }
 }
 
 // ── STATIC FILE SERVING (must be early so Vercel serves assets correctly) ──
@@ -466,7 +471,7 @@ app.get('/api/media/:type/:id/:idx?', async (req, res) => {
   const parsed = parseDataUri(src);
   if (parsed) {
     res.setHeader('Content-Type', parsed.mime || 'image/jpeg');
-    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.setHeader('Cache-Control', req.query.v ? 'public, max-age=86400' : 'no-cache, must-revalidate');
     return res.send(parsed.buffer);
   }
   if (!src) return res.status(404).send('Image not found');
@@ -510,7 +515,9 @@ app.delete('/api/milestones/:id', async (req, res) => {
 function sanitizeTeamListForResponse(list) {
   return (list || []).map(item => ({
     ...item,
-    image: (typeof item.image === 'string' && item.image.startsWith('data:')) ? `/api/media/team/${item.id}/0` : (item.image || '/assets/images/roshni_logo.jpg'),
+    image: (typeof item.image === 'string' && item.image.startsWith('data:'))
+      ? `/api/media/team/${item.id}/0?v=${quickVersionHash(item.image)}`
+      : (item.image || '/assets/images/roshni_logo.jpg'),
     pdfUrl: (item.pdfUrl && item.pdfUrl.startsWith('data:')) ? `/api/team/${item.id}/pdf` : (item.pdfUrl || '')
   }));
 }
@@ -527,7 +534,7 @@ app.get('/api/team', async (req, res) => {
             image: {
               $cond: [
                 { $eq: [{ $substrCP: [{ $ifNull: ['$image', ''] }, 0, 5] }, 'data:'] },
-                { $concat: ['/api/media/team/', { $toString: { $toLong: { $ifNull: ['$id', 0] } } }, '/0'] },
+                { $concat: ['/api/media/team/', { $toString: { $toLong: { $ifNull: ['$id', 0] } } }, '/0?v=', { $toString: { $strLenCP: { $ifNull: ['$image', ''] } } }] },
                 { $ifNull: ['$image', '/assets/images/roshni_logo.jpg'] }
               ]
             },
@@ -603,12 +610,12 @@ app.put('/api/team/:id', async (req, res) => {
     bio: bio ? String(bio).trim() : ''
   };
   const trimmedImage = image !== undefined ? String(image).trim() : '';
-  if (trimmedImage !== `/api/media/team/${id}/0`) {
+  if (!trimmedImage.startsWith(`/api/media/team/${id}/`)) {
     updateFields.image = trimmedImage || '/assets/images/roshni_logo.jpg';
   }
   const trimmedPdf = pdfUrl !== undefined ? String(pdfUrl).trim() : '';
   // Preserve existing stored Data URI if the edit form kept the virtual /api/team/:id/pdf path
-  if (trimmedPdf !== `/api/team/${id}/pdf`) {
+  if (!trimmedPdf.startsWith(`/api/team/${id}/pdf`)) {
     updateFields.pdfUrl = trimmedPdf;
   }
   try {
@@ -628,13 +635,13 @@ app.delete('/api/team/:id', async (req, res) => {
   try {
     if (isMongoReady()) {
       const existing = await Team.findOne({ id }).lean();
-      if (existing && existing.pdfUrl) await deleteStoredFileIfChunked(existing.pdfUrl);
+      if (existing) await deleteStoredFileIfChunked([existing.pdfUrl, existing.image]);
       await Team.deleteOne({ id });
     }
   } catch(e) { console.error('[Team DELETE]', e.message); }
   let list = readData('team.json');
   const existingLocal = list.find(t => t.id === id);
-  if (existingLocal && existingLocal.pdfUrl) await deleteStoredFileIfChunked(existingLocal.pdfUrl);
+  if (existingLocal) await deleteStoredFileIfChunked([existingLocal.pdfUrl, existingLocal.image]);
   writeData('team.json', list.filter(t => t.id !== id));
   res.json({ ok: true, message: 'Team member deleted.' });
 });
@@ -687,7 +694,7 @@ app.get('/api/news', async (req, res) => {
             image: {
               $cond: [
                 { $eq: [{ $substrCP: [{ $ifNull: ['$image', ''] }, 0, 5] }, 'data:'] },
-                { $concat: ['/api/media/news/', { $toString: { $toLong: { $ifNull: ['$id', 0] } } }, '/0'] },
+                { $concat: ['/api/media/news/', { $toString: { $toLong: { $ifNull: ['$id', 0] } } }, '/0?v=', { $toString: { $strLenCP: { $ifNull: ['$image', ''] } } }] },
                 '$image'
               ]
             },
@@ -701,7 +708,7 @@ app.get('/api/news', async (req, res) => {
                     in: {
                       $cond: [
                         { $eq: [{ $substrCP: [{ $ifNull: ['$$item', ''] }, 0, 5] }, 'data:'] },
-                        { $concat: ['/api/media/news/', { $toString: { $toLong: { $ifNull: ['$id', 0] } } }, '/', { $toString: '$$idx' }] },
+                        { $concat: ['/api/media/news/', { $toString: { $toLong: { $ifNull: ['$id', 0] } } }, '/', { $toString: '$$idx' }, '?v=', { $toString: { $strLenCP: { $ifNull: ['$$item', ''] } } }] },
                         '$$item'
                       ]
                     }
@@ -736,9 +743,16 @@ app.post('/api/news', async (req, res) => {
 app.delete('/api/news/:id', async (req, res) => {
   const id = Number(req.params.id);
   try {
-    if (isMongoReady()) await News.deleteOne({ id });
+    if (isMongoReady()) {
+      const existing = await News.findOne({ id }).lean();
+      if (existing) await deleteStoredFileIfChunked([existing.image, ...(existing.images || [])]);
+      await News.deleteOne({ id });
+    }
   } catch(e) { console.error('[News DELETE]', e.message); }
-  let list = readData('news.json'); writeData('news.json', list.filter(n => n.id !== id));
+  let list = readData('news.json');
+  const existingLocal = list.find(n => n.id === id);
+  if (existingLocal) await deleteStoredFileIfChunked([existingLocal.image, ...(existingLocal.images || [])]);
+  writeData('news.json', list.filter(n => n.id !== id));
   res.json({ ok: true, message: 'News item deleted.' });
 });
 
@@ -787,7 +801,7 @@ app.get('/api/products', async (req, res) => {
             image: {
               $cond: [
                 { $eq: [{ $substrCP: [{ $ifNull: ['$image', ''] }, 0, 5] }, 'data:'] },
-                { $concat: ['/api/media/products/', { $toString: { $toLong: { $ifNull: ['$id', 0] } } }, '/0'] },
+                { $concat: ['/api/media/products/', { $toString: { $toLong: { $ifNull: ['$id', 0] } } }, '/0?v=', { $toString: { $strLenCP: { $ifNull: ['$image', ''] } } }] },
                 '$image'
               ]
             },
@@ -801,7 +815,7 @@ app.get('/api/products', async (req, res) => {
                     in: {
                       $cond: [
                         { $eq: [{ $substrCP: [{ $ifNull: ['$$item', ''] }, 0, 5] }, 'data:'] },
-                        { $concat: ['/api/media/products/', { $toString: { $toLong: { $ifNull: ['$id', 0] } } }, '/', { $toString: '$$idx' }] },
+                        { $concat: ['/api/media/products/', { $toString: { $toLong: { $ifNull: ['$id', 0] } } }, '/', { $toString: '$$idx' }, '?v=', { $toString: { $strLenCP: { $ifNull: ['$$item', ''] } } }] },
                         '$$item'
                       ]
                     }
@@ -836,9 +850,16 @@ app.post('/api/products', async (req, res) => {
 app.delete('/api/products/:id', async (req, res) => {
   const id = Number(req.params.id);
   try {
-    if (isMongoReady()) await Product.deleteOne({ id });
+    if (isMongoReady()) {
+      const existing = await Product.findOne({ id }).lean();
+      if (existing) await deleteStoredFileIfChunked([existing.image, ...(existing.images || [])]);
+      await Product.deleteOne({ id });
+    }
   } catch(e) { console.error('[Products DELETE]', e.message); }
-  let list = readData('products.json'); writeData('products.json', list.filter(p => p.id !== id));
+  let list = readData('products.json');
+  const existingLocal = list.find(p => p.id === id);
+  if (existingLocal) await deleteStoredFileIfChunked([existingLocal.image, ...(existingLocal.images || [])]);
+  writeData('products.json', list.filter(p => p.id !== id));
   res.json({ ok: true, message: 'Product deleted.' });
 });
 
@@ -1089,7 +1110,7 @@ app.get('/api/hero-slides', async (req, res) => {
             image: {
               $cond: [
                 { $eq: [{ $substrCP: [{ $ifNull: ['$image', ''] }, 0, 5] }, 'data:'] },
-                { $concat: ['/api/media/hero-slides/', { $toString: { $toLong: { $ifNull: ['$id', 0] } } }, '/0'] },
+                { $concat: ['/api/media/hero-slides/', { $toString: { $toLong: { $ifNull: ['$id', 0] } } }, '/0?v=', { $toString: { $strLenCP: { $ifNull: ['$image', ''] } } }] },
                 '$image'
               ]
             }
@@ -1137,7 +1158,7 @@ app.post('/api/hero-slides', async (req, res) => {
 app.put('/api/hero-slides/:id', async (req, res) => {
   const id = Number(req.params.id);
   const patch = { ...req.body };
-  if (patch.image === `/api/media/hero-slides/${id}/0`) {
+  if (typeof patch.image === 'string' && patch.image.startsWith(`/api/media/hero-slides/${id}/`)) {
     delete patch.image;
   }
   try {
@@ -1155,9 +1176,15 @@ app.put('/api/hero-slides/:id', async (req, res) => {
 app.delete('/api/hero-slides/:id', async (req, res) => {
   const id = Number(req.params.id);
   try {
-    if (isMongoReady()) await HeroSlide.deleteOne({ id });
+    if (isMongoReady()) {
+      const existing = await HeroSlide.findOne({ id }).lean();
+      if (existing) await deleteStoredFileIfChunked(existing.image);
+      await HeroSlide.deleteOne({ id });
+    }
   } catch(e) { console.error('[HeroSlide DELETE]', e.message); }
   let list = readData('hero_slides.json', DEFAULT_HERO_SLIDES);
+  const existingLocal = list.find(s => s.id === id);
+  if (existingLocal) await deleteStoredFileIfChunked(existingLocal.image);
   writeData('hero_slides.json', list.filter(s => s.id !== id));
   res.json({ ok: true, message: 'Hero slide deleted.' });
 });
@@ -2387,7 +2414,14 @@ app.get('/admin', (req, res) => {
         if (!input.files || !input.files[0]) return;
         const file = input.files[0];
         try {
-          const base64Data = await compressImageClient(file, 1400, 0.80);
+          let base64Data = await compressImageClient(file, 1200, 0.78);
+          if (base64Data.length > 2200000 && file.type && file.type.startsWith('image/')) {
+            base64Data = await compressImageClient(file, 900, 0.65);
+          }
+          if (base64Data.length > 3000000) {
+            alert('Please pick a smaller image (JPG/PNG/WebP under 3 MB after compression).');
+            return;
+          }
           const previewEl = document.getElementById('preview-' + slot);
           if (previewEl) previewEl.src = base64Data;
           if (slot === 'monogram') {
@@ -2453,7 +2487,18 @@ app.get('/admin', (req, res) => {
         });
       }
 
-      // Chunked uploader for large PDFs (>1.5MB) — stays well below Vercel's 4.5MB request limit
+      function dataUriToBlob(dataUri, fallbackMime = 'image/jpeg') {
+        const commaIdx = dataUri.indexOf(',');
+        const meta = commaIdx !== -1 ? dataUri.slice(5, commaIdx) : '';
+        const mime = (meta.split(';')[0] || fallbackMime).trim();
+        const b64 = commaIdx !== -1 ? dataUri.slice(commaIdx + 1) : dataUri;
+        const bin = atob(b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        return { blob: new Blob([bytes], { type: mime }), mime };
+      }
+
+      // Chunked uploader for PDFs and Photos — stays well below Vercel's 4.5MB request limit
       function readSliceAsBase64(blob) {
         return new Promise((resolve, reject) => {
           const reader = new FileReader();
@@ -2467,10 +2512,12 @@ app.get('/admin', (req, res) => {
         });
       }
 
-      async function uploadFileChunked(file, statusEl) {
+      async function uploadFileChunked(file, statusEl, prefix = 'f', overrideFilename = null, overrideMime = null) {
         const CHUNK_SIZE = 1572864; // 1.5 MB binary -> ~2.0 MB JSON per request
         const totalChunks = Math.max(1, Math.ceil(file.size / CHUNK_SIZE));
-        const fileId = 'f_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+        const fileId = prefix + '_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+        const fname = overrideFilename || file.name || 'file';
+        const mime = overrideMime || file.type || 'application/octet-stream';
         let finalUrl = '/api/files/' + fileId;
 
         for (let i = 0; i < totalChunks; i++) {
@@ -2478,8 +2525,8 @@ app.get('/admin', (req, res) => {
           const end = Math.min(file.size, start + CHUNK_SIZE);
           const slice = file.slice(start, end);
           const b64 = await readSliceAsBase64(slice);
-          if (statusEl) {
-            statusEl.textContent = '⏳ Uploading PDF (' + (i + 1) + '/' + totalChunks + ')...';
+          if (statusEl && totalChunks > 1) {
+            statusEl.textContent = '⏳ Uploading part ' + (i + 1) + '/' + totalChunks + '...';
           }
 
           let uploaded = false;
@@ -2493,8 +2540,8 @@ app.get('/admin', (req, res) => {
                   fileId,
                   chunkIndex: i,
                   totalChunks,
-                  filename: file.name,
-                  mimeType: file.type || 'application/pdf',
+                  filename: fname,
+                  mimeType: mime,
                   data: b64
                 })
               });
@@ -2512,20 +2559,14 @@ app.get('/admin', (req, res) => {
         return finalUrl;
       }
 
-      // Helper to upload a single image file via compressed base64
-      async function uploadFilePromise(file, slot = null) {
-        let base64Data = await compressImageClient(file, 1200, 0.78);
-        if (base64Data.length > 2500000 && file.type && file.type.startsWith('image/')) {
-          base64Data = await compressImageClient(file, 900, 0.65);
+      async function uploadImageChunked(file, statusEl, maxDim = 1400, quality = 0.80) {
+        let dataUri = await compressImageClient(file, maxDim, quality);
+        if (dataUri.length > 2200000 && file.type && file.type.startsWith('image/')) {
+          dataUri = await compressImageClient(file, 950, 0.68);
         }
-        const res = await fetch('/api/upload', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ slot, base64Data, filename: file.name })
-        });
-        const json = await parseApiResponse(res);
-        if (json.ok) return json.url;
-        throw new Error(json.error || 'Upload failed');
+        const { blob, mime } = dataUriToBlob(dataUri, file.type || 'image/jpeg');
+        const url = await uploadFileChunked(blob, statusEl, 'img', file.name || 'photo.jpg', mime);
+        return { url, previewSrc: dataUri };
       }
 
       // Universal Uploader (Tab 2)
@@ -2536,19 +2577,30 @@ app.get('/admin', (req, res) => {
         statusEl.textContent = '⏳ Uploading ' + input.files.length + ' photo(s)...';
 
         const files = Array.from(input.files);
+        let okCount = 0;
+        let errMsgs = [];
         for (const file of files) {
           try {
-            const url = await uploadFilePromise(file);
+            const { url, previewSrc } = await uploadImageChunked(file, statusEl);
+            okCount++;
             const thumb = document.createElement('div');
-            thumb.style.cssText = 'position:relative;background:#fff;padding:6px;border-radius:8px;border:1px solid #BFDBFE;box-shadow:0 2px 6px rgba(0,0,0,0.08);';
-            const displayUrl = (url.startsWith('data:') || url.startsWith('http') || url.startsWith('/')) ? url : '/' + url;
-            thumb.innerHTML = '<img src="' + displayUrl + '" style="width:70px;height:70px;object-fit:cover;border-radius:6px;display:block;"><small style="display:block;max-width:70px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:0.68rem;color:#1E40AF;margin-top:4px;">' + escapeHtml(file.name) + '</small>';
+            thumb.style.cssText = 'position:relative;background:#fff;padding:8px;border-radius:8px;border:1px solid #BFDBFE;box-shadow:0 2px 6px rgba(0,0,0,0.08);max-width:140px;';
+            thumb.innerHTML = '<img src="' + previewSrc + '" style="width:120px;height:80px;object-fit:cover;border-radius:6px;display:block;margin:0 auto;">'
+              + '<small style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:0.68rem;color:#1E40AF;margin-top:4px;">' + escapeHtml(file.name) + '</small>'
+              + '<input type="text" readonly value="' + url + '" onclick="this.select()" style="width:100%;font-size:0.65rem;padding:2px 4px;margin-top:4px;border:1px solid #CBD5E1;border-radius:4px;color:#334155;">';
             previewsEl.appendChild(thumb);
           } catch(err) {
             console.error('File upload failed:', err);
+            errMsgs.push(file.name + ': ' + err.message);
           }
         }
-        statusEl.textContent = '✅ Successfully uploaded ' + files.length + ' photo(s)!';
+        if (okCount && !errMsgs.length) {
+          statusEl.textContent = '✅ Uploaded ' + okCount + ' photo(s) permanently! Copy any URL below to use in Slides, News, Products, or Team.';
+        } else if (okCount) {
+          statusEl.textContent = '⚠️ Uploaded ' + okCount + ', failed ' + errMsgs.length + ': ' + errMsgs[0];
+        } else {
+          statusEl.textContent = '❌ Upload failed: ' + (errMsgs[0] || 'Unknown error');
+        }
       }
 
       // News Photos Uploader
@@ -2562,24 +2614,30 @@ app.get('/admin', (req, res) => {
 
         const files = Array.from(input.files);
         const uploadedUrls = [];
+        let errMsgs = [];
         thumbsEl.innerHTML = '';
         for (const file of files) {
           try {
-            const url = await uploadFilePromise(file);
+            const { url, previewSrc } = await uploadImageChunked(file, statusEl);
             uploadedUrls.push(url);
             const img = document.createElement('img');
-            img.src = (url.startsWith('data:') || url.startsWith('http') || url.startsWith('/')) ? url : '/' + url;
+            img.src = previewSrc;
             img.className = 'img-preview-thumb';
             img.style.border = '2px solid #1E40AF';
             thumbsEl.appendChild(img);
           } catch(err) {
             console.error('News photo upload error:', err);
+            errMsgs.push(err.message);
           }
         }
+        window._newsUploadedUrls = uploadedUrls;
         if (uploadedUrls.length) {
-          window._newsUploadedUrls = uploadedUrls;
-          inputEl.value = uploadedUrls.length + ' photo(s) selected & attached';
-          statusEl.textContent = '✅ ' + uploadedUrls.length + ' photo(s) uploaded and attached!';
+          inputEl.value = uploadedUrls.join(', ');
+          statusEl.textContent = errMsgs.length
+            ? ('⚠️ ' + uploadedUrls.length + ' uploaded, ' + errMsgs.length + ' failed (' + errMsgs[0] + ')')
+            : ('✅ ' + uploadedUrls.length + ' photo(s) uploaded and attached! Click "Publish Live Article" below.');
+        } else {
+          statusEl.textContent = '❌ Upload failed: ' + (errMsgs[0] || 'Could not upload photos');
         }
       }
 
@@ -2594,24 +2652,30 @@ app.get('/admin', (req, res) => {
 
         const files = Array.from(input.files);
         const uploadedUrls = [];
+        let errMsgs = [];
         thumbsEl.innerHTML = '';
         for (const file of files) {
           try {
-            const url = await uploadFilePromise(file);
+            const { url, previewSrc } = await uploadImageChunked(file, statusEl);
             uploadedUrls.push(url);
             const img = document.createElement('img');
-            img.src = (url.startsWith('data:') || url.startsWith('http') || url.startsWith('/')) ? url : '/' + url;
+            img.src = previewSrc;
             img.className = 'img-preview-thumb';
             img.style.border = '2px solid #F97316';
             thumbsEl.appendChild(img);
           } catch(err) {
             console.error('Product photo upload error:', err);
+            errMsgs.push(err.message);
           }
         }
+        window._prodUploadedUrls = uploadedUrls;
         if (uploadedUrls.length) {
-          window._prodUploadedUrls = uploadedUrls;
-          inputEl.value = uploadedUrls.length + ' photo(s) selected & attached';
-          statusEl.textContent = '✅ ' + uploadedUrls.length + ' photo(s) uploaded and attached!';
+          inputEl.value = uploadedUrls.join(', ');
+          statusEl.textContent = errMsgs.length
+            ? ('⚠️ ' + uploadedUrls.length + ' uploaded, ' + errMsgs.length + ' failed (' + errMsgs[0] + ')')
+            : ('✅ ' + uploadedUrls.length + ' photo(s) uploaded and attached! Click "Add Product to Catalog" below.');
+        } else {
+          statusEl.textContent = '❌ Upload failed: ' + (errMsgs[0] || 'Could not upload photos');
         }
       }
 
@@ -2782,6 +2846,7 @@ app.get('/admin', (req, res) => {
         };
 
         // Render Hero Slides
+        window._adminHeroSlides = heroSlides || [];
         const heroSlidesBody = document.getElementById('heroSlidesTableBody');
         if (heroSlidesBody) {
           heroSlidesBody.innerHTML = (heroSlides || []).map(s => \`
@@ -2802,7 +2867,7 @@ app.get('/admin', (req, res) => {
               </td>
               <td>
                 <div style="display:flex;gap:4px;">
-                  <button type="button" onclick="editHeroSlide(\${JSON.stringify(s).replace(/"/g, '&quot;')})" class="btn-gradient" style="padding:0.35rem 0.65rem;font-size:0.75rem;border-radius:6px;">
+                  <button type="button" onclick="editHeroSlide(\${s.id})" class="btn-gradient" style="padding:0.35rem 0.65rem;font-size:0.75rem;border-radius:6px;">
                     <i class="fas fa-edit"></i> Edit
                   </button>
                   <button type="button" onclick="deleteItem('/api/hero-slides/\${s.id}')" class="btn-del">
@@ -2974,12 +3039,12 @@ app.get('/admin', (req, res) => {
         const statusEl = document.getElementById('teamPhotoStatus');
         const imgInput = document.getElementById('teamImageInput');
         const previewEl = document.getElementById('teamPhotoPreview');
-        statusEl.textContent = 'Compressing photo...';
+        statusEl.textContent = '⏳ Uploading photo...';
         try {
-          const compressedDataUri = await compressImageClient(file, 800, 0.85);
-          imgInput.value = compressedDataUri;
-          previewEl.innerHTML = '<img src="' + compressedDataUri + '" style="width:42px;height:42px;border-radius:50%;object-fit:cover;border:2px solid #1E40AF;">';
-          statusEl.textContent = '✅ Photo ready!';
+          const { url, previewSrc } = await uploadImageChunked(file, statusEl, 800, 0.85);
+          imgInput.value = url;
+          previewEl.innerHTML = '<img src="' + previewSrc + '" style="width:42px;height:42px;border-radius:50%;object-fit:cover;border:2px solid #1E40AF;">';
+          statusEl.textContent = '✅ Photo uploaded & ready! Click Save Profile below.';
         } catch (err) {
           console.error(err);
           statusEl.textContent = '❌ Photo upload failed: ' + err.message;
@@ -3254,7 +3319,11 @@ app.get('/admin', (req, res) => {
         }
       }
 
-      function editHeroSlide(s) {
+      function editHeroSlide(idOrObj) {
+        const s = (typeof idOrObj === 'object' && idOrObj)
+          ? idOrObj
+          : (window._adminHeroSlides || []).find(item => Number(item.id) === Number(idOrObj));
+        if (!s) return;
         document.getElementById('slideEditId').value = s.id;
         document.getElementById('slideTitleInput').value = s.title || '';
         document.getElementById('slideTagInput').value = s.tag || '';
@@ -3272,6 +3341,7 @@ app.get('/admin', (req, res) => {
         if (prev && s.image) {
           prev.innerHTML = '<img src="' + s.image + '" style="max-height:120px;border-radius:8px;border:1px solid #CBD5E1;">';
         }
+        document.getElementById('slideUploadStatus').textContent = '';
         document.getElementById('btnSaveHeroSlide').innerHTML = '<i class="fas fa-save" style="margin-right:6px;"></i> Update Slide #' + s.id;
         const formEl = document.getElementById('formAddHeroSlide');
         if (formEl) window.scrollTo({ top: formEl.offsetTop - 100, behavior: 'smooth' });
@@ -3298,13 +3368,13 @@ app.get('/admin', (req, res) => {
         const statusEl = document.getElementById('slideUploadStatus');
         const imgInput = document.getElementById('slideImageInput');
         const previewEl = document.getElementById('slidePhotoPreview');
-        statusEl.textContent = 'Compressing & uploading photo...';
+        statusEl.textContent = '⏳ Uploading slide photo...';
 
         try {
-          const compressedDataUri = await compressImageClient(file, 1600, 0.85);
-          imgInput.value = compressedDataUri;
-          previewEl.innerHTML = '<img src="' + compressedDataUri + '" style="max-height:120px;border-radius:8px;border:1px solid #CBD5E1;">';
-          statusEl.textContent = '✅ Photo loaded and ready to save!';
+          const { url, previewSrc } = await uploadImageChunked(file, statusEl, 1400, 0.82);
+          imgInput.value = url;
+          previewEl.innerHTML = '<img src="' + previewSrc + '" style="max-height:120px;border-radius:8px;border:1px solid #CBD5E1;">';
+          statusEl.innerHTML = '✅ <strong>Photo uploaded &amp; ready!</strong> Now click <strong>Save / Update Slide</strong> below to apply it to the Homepage.';
         } catch(err) {
           console.error(err);
           statusEl.textContent = '❌ Upload failed: ' + err.message;
