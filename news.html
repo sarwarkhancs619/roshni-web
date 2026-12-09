@@ -375,7 +375,7 @@
 
   async function loadDynamicContent() {
     // 1. Fetch News with cold-start retry
-    const newsData = await apiFetchWithRetry('/news', { maxRetries: 5, delayMs: 2500 });
+    const newsData = await apiFetchWithRetry('/news', { maxRetries: 6, delayMs: 1200, emptyIsRetry: false });
     ALL_NEWS_DATA = newsData || [];
     const newsGrid = document.getElementById('dynamicNewsGrid');
       if (newsGrid && ALL_NEWS_DATA.length) {
@@ -486,7 +486,7 @@
     }
 
     // 2. Fetch Events
-    const eventsData = await apiFetchWithRetry('/events', { maxRetries: 5, delayMs: 2500 });
+    const eventsData = await apiFetchWithRetry('/events', { maxRetries: 6, delayMs: 1200, emptyIsRetry: false });
     ALL_EVENTS_DATA = eventsData || [];
     const eventsGrid = document.getElementById('dynamicEventsGrid');
     if (eventsGrid && ALL_EVENTS_DATA.length) {
@@ -645,9 +645,8 @@
     const grid = document.getElementById('dynamicNewsletterGrid');
     if (!grid) return;
     try {
-      const res = await fetch('/api/newsletters');
-      const data = await res.json();
-      ALL_NEWSLETTERS_DATA = data;
+      const data = await apiFetchWithRetry('/newsletters', { maxRetries: 6, delayMs: 1200, emptyIsRetry: false });
+      ALL_NEWSLETTERS_DATA = data || [];
       if (Array.isArray(data) && data.length > 0) {
         grid.innerHTML = data.map(nl => {
           const pdfHref = (nl.pdfUrl && nl.pdfUrl.startsWith('data:')) ? `/api/newsletters/${nl.id}/pdf` : (nl.pdfUrl || '#');

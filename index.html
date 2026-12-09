@@ -763,8 +763,7 @@
       const container = document.getElementById('heroPictureSlider');
       if (!container) return;
       try {
-        const res = await fetch('/api/hero-slides');
-        const slides = await res.json();
+        const slides = await apiFetchWithRetry('/hero-slides', { maxRetries: 6, delayMs: 1200, emptyIsRetry: false });
         if (slides && slides.length) {
           // Render dynamic slides
           const slidesHtml = slides.map((s, idx) => `
@@ -882,17 +881,12 @@
     let newsSliderInterval = null;
     let newsScrollPos = 0;
 
-    async function loadHomeNewsSlider(retryCount = 0) {
+    async function loadHomeNewsSlider() {
       const track = document.getElementById('homeNewsSliderTrack');
       if (!track) return;
       try {
-        const res = await fetch('/api/news', { cache: 'no-store' });
-        const newsItems = await res.json();
+        const newsItems = await apiFetchWithRetry('/news', { maxRetries: 6, delayMs: 1200, emptyIsRetry: false });
         if (!newsItems || newsItems.length === 0) {
-          if (retryCount < 5) {
-            setTimeout(() => loadHomeNewsSlider(retryCount + 1), 2500);
-            return;
-          }
           track.innerHTML = '<p style="padding:2rem;color:#64748B;">No news published yet.</p>';
           return;
         }
@@ -980,8 +974,8 @@
     // ── REAL-TIME STATS FETCHER ──────────────────────────────────────────
     async function loadRealTimeStats() {
       try {
-        const res = await fetch('/api/stats');
-        const stats = await res.json();
+        const stats = await apiFetchWithRetry('/stats', { maxRetries: 5, delayMs: 1200, emptyIsRetry: false });
+        if (!stats) return;
 
         const setVal = (id, val) => {
           const el = document.getElementById(id);

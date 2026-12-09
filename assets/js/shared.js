@@ -53,13 +53,12 @@ const API_BASE = '/api';
  * Returns the parsed JSON array/object, or null on total failure.
  * Retries up to `maxRetries` times with `delayMs` between attempts.
  */
-async function apiFetchWithRetry(endpoint, { maxRetries = 5, delayMs = 2500, emptyIsRetry = true } = {}) {
+async function apiFetchWithRetry(endpoint, { maxRetries = 6, delayMs = 1200, emptyIsRetry = false } = {}) {
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
       const res = await fetch(API_BASE + endpoint, { cache: 'no-store' });
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const data = await res.json();
-      // If the response is an empty array and we haven't exhausted retries, treat as cold-start
       if (emptyIsRetry && Array.isArray(data) && data.length === 0 && attempt < maxRetries) {
         await new Promise(r => setTimeout(r, delayMs));
         continue;
@@ -215,9 +214,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (cached) applyMap(JSON.parse(cached));
     } catch (e) {}
     try {
-      const res = await fetch('/api/settings', { cache: 'no-store' });
-      if (!res.ok) return;
-      const settings = await res.json();
+      const settings = await apiFetchWithRetry('/settings', { maxRetries: 4, delayMs: 1000, emptyIsRetry: false });
       if (!settings || !settings.sitePhotos) return;
       try { localStorage.setItem('roshni_site_photos', JSON.stringify(settings.sitePhotos)); } catch (e) {}
       applyMap(settings.sitePhotos);

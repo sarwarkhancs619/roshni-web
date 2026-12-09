@@ -7,24 +7,31 @@ const mongoose = require('mongoose');
 
 const MONGO_URI = process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/roshni';
 
-let connected = false;
 let lastError = null;
+let connectPromise = null;
 
 async function connectDB() {
-  if (connected && mongoose.connection.readyState === 1) return;
-  try {
-    await mongoose.connect(MONGO_URI, {
-      serverSelectionTimeoutMS: 5000,
-    });
-    connected = true;
-    lastError = null;
-    console.log(`✅ MongoDB connected → ${MONGO_URI.replace(/:([^@]+)@/, ':****@')}`);
-  } catch (err) {
-    connected = false;
-    lastError = err.message;
-    console.error('❌ MongoDB connection failed:', err.message);
-    console.warn('⚠️  Falling back to JSON file storage.');
-  }
+  if (mongoose.connection.readyState === 1) return;
+  if (connectPromise) return connectPromise;
+
+  connectPromise = (async () => {
+    try {
+      await mongoose.connect(MONGO_URI, {
+        serverSelectionTimeoutMS: 10000,
+        connectTimeoutMS: 10000,
+      });
+      lastError = null;
+      console.log(`✅ MongoDB connected → ${MONGO_URI.replace(/:([^@]+)@/, ':****@')}`);
+    } catch (err) {
+      lastError = err.message;
+      console.error('❌ MongoDB connection failed:', err.message);
+      console.warn('⚠️  Falling back to JSON file storage.');
+    } finally {
+      connectPromise = null;
+    }
+  })();
+
+  return connectPromise;
 }
 
 function getLastError() {
@@ -212,6 +219,18 @@ const heroSlideSchema = new mongoose.Schema({
   createdAt:{ type: Date, default: Date.now },
 });
 
+// ── 15. Uploaded File Chunks (supports >3MB PDFs on Vercel serverless) ──
+const fileChunkSchema = new mongoose.Schema({
+  fileId:      { type: String, required: true, index: true },
+  chunkIndex:  { type: Number, required: true },
+  totalChunks: { type: Number, required: true },
+  filename:    { type: String, default: 'document.pdf' },
+  mimeType:    { type: String, default: 'application/pdf' },
+  data:        { type: String, required: true },
+  createdAt:   { type: Date, default: Date.now },
+});
+fileChunkSchema.index({ fileId: 1, chunkIndex: 1 }, { unique: true });
+
 // ── Export models ─────────────────────────────────────────────────────────
 const Settings    = mongoose.models.Settings    || mongoose.model('Settings',    settingsSchema);
 const Milestone   = mongoose.models.Milestone   || mongoose.model('Milestone',   milestoneSchema);
@@ -227,6 +246,7 @@ const Donation    = mongoose.models.Donation    || mongoose.model('Donation',   
 const Order       = mongoose.models.Order       || mongoose.model('Order',       orderSchema);
 const AuditReport = mongoose.models.AuditReport || mongoose.model('AuditReport', auditReportSchema);
 const HeroSlide   = mongoose.models.HeroSlide   || mongoose.model('HeroSlide',   heroSlideSchema);
+const FileChunk   = mongoose.models.FileChunk   || mongoose.model('FileChunk',   fileChunkSchema);
 
 module.exports = {
   connectDB,
@@ -245,4 +265,5 @@ module.exports = {
   Order,
   AuditReport,
   HeroSlide,
+  FileChunk,
 };

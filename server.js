@@ -74,12 +74,20 @@ const {
   connectDB,
   getLastError,
   Settings, Milestone, Team, News, Event,
-  Product, Newsletter, Subscriber, Contact, Volunteer, Donation, Order, AuditReport, HeroSlide,
+  Product, Newsletter, Subscriber, Contact, Volunteer, Donation, Order, AuditReport, HeroSlide, FileChunk,
 } = require('./db');
+
+const UPLOADS_FALLBACK_DIR = path.join(__dirname, 'data', 'uploads');
+try {
+  if (!fs.existsSync(UPLOADS_FALLBACK_DIR)) fs.mkdirSync(UPLOADS_FALLBACK_DIR, { recursive: true });
+} catch(e) {}
 
 // Ensure database is connected before handling API requests (critical for serverless / Vercel)
 app.use(async (req, res, next) => {
-  if (req.path.startsWith('/api') || req.path === '/admin') {
+  if (req.path.startsWith('/api')) {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  }
+  if (req.path.startsWith('/api') || req.path === '/admin' || req.path.startsWith('/assets/images/')) {
     try {
       await connectDB();
     } catch(e) {}
@@ -94,6 +102,91 @@ connectDB().catch(() => {});
 app.use(cors());
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
+
+function hasMongoConfigured() {
+  return Boolean(process.env.MONGO_URI);
+}
+
+function ensureMongoOr503(res) {
+  if (hasMongoConfigured() && !isMongoReady()) {
+    res.status(503).json({ ok: false, error: 'Database connecting, please retry.' });
+    return true;
+  }
+  return false;
+}
+
+function parseDataUri(dataUri) {
+  if (!dataUri || typeof dataUri !== 'string' || !dataUri.startsWith('data:')) return null;
+  const commaIdx = dataUri.indexOf(',');
+  if (commaIdx === -1) return null;
+  const meta = dataUri.slice(5, commaIdx);
+  const b64 = dataUri.slice(commaIdx + 1);
+  const mime = (meta.split(';')[0] || 'application/octet-stream').trim();
+  return { mime, buffer: Buffer.from(b64, 'base64') };
+}
+
+function quickVersionHash(str) {
+  let h = str.length;
+  const sample = str.slice(0, 64) + str.slice(-64);
+  for (let i = 0; i < sample.length; i++) {
+    h = ((h << 5) - h + sample.charCodeAt(i)) | 0;
+  }
+  return (h >>> 0).toString(36);
+}
+
+function sanitizeSitePhotosMap(sitePhotos) {
+  if (!sitePhotos || typeof sitePhotos !== 'object') return {};
+  const out = {};
+  for (const [slot, val] of Object.entries(sitePhotos)) {
+    if (typeof val === 'string' && val.startsWith('data:') && SITE_SLOT_MAP[slot]) {
+      out[slot] = `/assets/images/${SITE_SLOT_MAP[slot]}?v=${quickVersionHash(val)}`;
+    } else {
+      out[slot] = val;
+    }
+  }
+  return out;
+}
+
+function sanitizeImageListForApi(type, id, images, fallbackSingle) {
+  const raw = Array.isArray(images) && images.length ? images : (fallbackSingle ? [fallbackSingle] : []);
+  return raw.map((img, idx) => {
+    if (typeof img === 'string' && img.startsWith('data:')) {
+      return `/api/media/${type}/${id}/${idx}`;
+    }
+    return img;
+  });
+}
+
+function sanitizeNewsDoc(n) {
+  if (!n) return n;
+  const imgs = sanitizeImageListForApi('news', n.id, n.images, n.image);
+  return { ...n, image: imgs[0] || n.image, images: imgs };
+}
+
+function sanitizeProductDoc(p) {
+  if (!p) return p;
+  const imgs = sanitizeImageListForApi('products', p.id, p.images, p.image);
+  return { ...p, image: imgs[0] || p.image, images: imgs };
+}
+
+function sanitizeHeroSlideDoc(s) {
+  if (!s) return s;
+  const img = (typeof s.image === 'string' && s.image.startsWith('data:')) ? `/api/media/hero-slides/${s.id}/0` : s.image;
+  return { ...s, image: img };
+}
+
+async function deleteStoredFileIfChunked(url) {
+  if (!url || typeof url !== 'string' || !url.startsWith('/api/files/')) return;
+  const fileId = url.replace('/api/files/', '').split('?')[0].replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!fileId) return;
+  try {
+    if (isMongoReady()) await FileChunk.deleteMany({ fileId });
+  } catch (e) {}
+  try {
+    const files = fs.readdirSync(UPLOADS_FALLBACK_DIR).filter(f => f.startsWith(fileId + '.'));
+    for (const f of files) fs.unlinkSync(path.join(UPLOADS_FALLBACK_DIR, f));
+  } catch (e) {}
+}
 
 // ── STATIC FILE SERVING (must be early so Vercel serves assets correctly) ──
 const SITE_SLOT_MAP = {
@@ -116,13 +209,11 @@ app.get('/assets/images/:filename', async (req, res, next) => {
     if (isMongoReady()) {
       const settings = await Settings.findOne().lean();
       const dataUri = settings && settings.sitePhotos && settings.sitePhotos[slot];
-      if (dataUri && typeof dataUri === 'string' && dataUri.startsWith('data:')) {
-        const matches = dataUri.match(/^data:([A-Za-z-+\/]+);base64,(.+)$/);
-        if (matches) {
-          res.set('Content-Type', matches[1]);
-          res.set('Cache-Control', 'no-cache, must-revalidate');
-          return res.send(Buffer.from(matches[2], 'base64'));
-        }
+      const parsed = parseDataUri(dataUri);
+      if (parsed) {
+        res.set('Content-Type', parsed.mime);
+        res.set('Cache-Control', req.query.v ? 'public, max-age=86400' : 'no-cache, must-revalidate');
+        return res.send(parsed.buffer);
       }
     }
   } catch (e) { console.error('[SitePhoto GET]', e.message); }
@@ -206,21 +297,27 @@ app.get('/api/settings', async (req, res) => {
     email: 'pr@roshni.org.pk', address: 'Karbath Soling, Bedian Road, Lahore, Pakistan'
   };
   try {
+    if (ensureMongoOr503(res)) return;
     if (isMongoReady()) {
-      let doc = await Settings.findOne();
-      if (!doc) doc = await Settings.create(defaults);
-      return res.json(doc.toObject());
+      let doc = await Settings.findOne().lean();
+      if (!doc) doc = (await Settings.create(defaults)).toObject();
+      if (doc.sitePhotos) doc.sitePhotos = sanitizeSitePhotosMap(doc.sitePhotos);
+      return res.json(doc);
     }
   } catch(e) { console.error('[Settings GET]', e.message); }
-  res.json(readData('settings.json', defaults));
+  const localDoc = readData('settings.json', defaults);
+  if (localDoc && localDoc.sitePhotos) localDoc.sitePhotos = sanitizeSitePhotosMap(localDoc.sitePhotos);
+  res.json(localDoc);
 });
 
 app.put('/api/settings', async (req, res) => {
   try {
     if (isMongoReady()) {
       const doc = await Settings.findOneAndUpdate({}, { $set: req.body }, { new: true, upsert: true });
-      writeData('settings.json', doc.toObject()); // keep JSON in sync
-      return res.json({ ok: true, data: doc.toObject() });
+      const obj = doc.toObject();
+      writeData('settings.json', obj);
+      if (obj.sitePhotos) obj.sitePhotos = sanitizeSitePhotosMap(obj.sitePhotos);
+      return res.json({ ok: true, data: obj });
     }
   } catch(e) { console.error('[Settings PUT]', e.message); }
   const existing = readData('settings.json', {});
@@ -229,25 +326,24 @@ app.put('/api/settings', async (req, res) => {
   res.json({ ok: true, data: updated });
 });
 
-// 3. User Photo, Monogram & Newsletter PDF Upload
+// 3. User Photo, Monogram & Chunked PDF Upload / Serving
 app.post('/api/upload', async (req, res) => {
   const { slot, base64Data, filename } = req.body;
   if (!base64Data) {
     return res.status(400).json({ ok: false, error: 'base64Data is required.' });
   }
 
-  const matches = base64Data.match(/^data:([A-Za-z-+\/]+);base64,(.+)$/);
-  const buffer = matches ? Buffer.from(matches[2], 'base64') : Buffer.from(base64Data, 'base64');
-  const mime = (matches && matches[1]) ? matches[1] : (filename && filename.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/jpeg');
-  const dataUri = matches ? base64Data : `data:${mime};base64,${buffer.toString('base64')}`;
+  const parsed = parseDataUri(base64Data);
+  const buffer = parsed ? parsed.buffer : Buffer.from(base64Data, 'base64');
+  const mime = parsed ? parsed.mime : (filename && filename.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/jpeg');
+  const dataUri = parsed ? base64Data : `data:${mime};base64,${buffer.toString('base64')}`;
 
   const slotMap = SITE_SLOT_MAP;
 
   const isPdf = (filename && filename.toLowerCase().endsWith('.pdf')) || (mime === 'application/pdf');
-  const cleanName = filename ? path.basename(filename).replace(/[^a-zA-Z0-9._-]/g, '_') : (isPdf ? `newsletter_${Date.now()}.pdf` : `upload_${Date.now()}.jpg`);
+  const cleanName = filename ? path.basename(filename).replace(/[^a-zA-Z0-9._-]/g, '_') : (isPdf ? `document_${Date.now()}.pdf` : `upload_${Date.now()}.jpg`);
   const targetFilename = (slot && slotMap[slot]) ? slotMap[slot] : cleanName;
 
-  // Persist custom slot photo in MongoDB so it works on Vercel serverless and survives across deployments
   if (slot && slotMap[slot] && isMongoReady()) {
     try {
       await Settings.findOneAndUpdate(
@@ -264,18 +360,124 @@ app.post('/api/upload', async (req, res) => {
     const destDir = isPdf ? DOCS_DIR : IMAGES_DIR;
     const targetPath = path.join(destDir, targetFilename);
     fs.writeFileSync(targetPath, buffer);
-  } catch(e) {
-    // Expected on serverless readonly filesystems
+  } catch(e) {}
+
+  const publicUrl = (slot && slotMap[slot]) ? `/assets/images/${slotMap[slot]}?v=${quickVersionHash(dataUri)}` : dataUri;
+  res.json({ ok: true, slot, url: publicUrl, dataUri, filename: targetFilename });
+});
+
+app.post('/api/upload-chunk', async (req, res) => {
+  const { fileId, chunkIndex, totalChunks, filename, mimeType, data } = req.body;
+  if (!fileId || chunkIndex === undefined || !totalChunks || !data) {
+    return res.status(400).json({ ok: false, error: 'Missing chunk upload parameters.' });
+  }
+  const safeId = String(fileId).replace(/[^a-zA-Z0-9_-]/g, '');
+  const idx = Number(chunkIndex);
+  const total = Number(totalChunks);
+  const cleanFilename = filename ? path.basename(filename).replace(/[^a-zA-Z0-9._-]/g, '_') : 'document.pdf';
+  const mime = mimeType || 'application/pdf';
+
+  try {
+    if (isMongoReady()) {
+      await FileChunk.findOneAndUpdate(
+        { fileId: safeId, chunkIndex: idx },
+        { $set: { fileId: safeId, chunkIndex: idx, totalChunks: total, filename: cleanFilename, mimeType: mime, data: String(data) } },
+        { upsert: true, new: true }
+      );
+      return res.json({ ok: true, fileId: safeId, chunkIndex: idx, url: `/api/files/${safeId}` });
+    }
+  } catch (e) {
+    console.error('[Upload Chunk MongoDB]', e.message);
+    return res.status(500).json({ ok: false, error: 'Failed to store file chunk: ' + e.message });
   }
 
-  // Return dataUri so previews and saved records always display the newly uploaded image immediately
-  const publicUrl = dataUri;
-  res.json({ ok: true, slot, url: publicUrl, dataUri, filename: targetFilename });
+  try {
+    fs.writeFileSync(
+      path.join(UPLOADS_FALLBACK_DIR, `${safeId}.part${idx}.json`),
+      JSON.stringify({ chunkIndex: idx, totalChunks: total, filename: cleanFilename, mimeType: mime, data: String(data) })
+    );
+    return res.json({ ok: true, fileId: safeId, chunkIndex: idx, url: `/api/files/${safeId}` });
+  } catch (e) {
+    return res.status(500).json({ ok: false, error: 'Failed to write file chunk.' });
+  }
+});
+
+app.get('/api/files/:fileId', async (req, res) => {
+  const safeId = String(req.params.fileId || '').replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!safeId) return res.status(400).send('Invalid file ID');
+
+  let chunks = [];
+  try {
+    if (ensureMongoOr503(res)) return;
+    if (isMongoReady()) {
+      chunks = await FileChunk.find({ fileId: safeId }).sort({ chunkIndex: 1 }).lean();
+    }
+  } catch (e) {
+    console.error('[File GET]', e.message);
+  }
+
+  if (!chunks.length) {
+    try {
+      const partFiles = fs.readdirSync(UPLOADS_FALLBACK_DIR)
+        .filter(f => f.startsWith(safeId + '.part'))
+        .map(f => JSON.parse(fs.readFileSync(path.join(UPLOADS_FALLBACK_DIR, f), 'utf8')))
+        .sort((a, b) => a.chunkIndex - b.chunkIndex);
+      chunks = partFiles;
+    } catch (e) {}
+  }
+
+  if (!chunks.length) return res.status(404).send('Uploaded file not found');
+
+  const meta = chunks[0];
+  const fullBuffer = Buffer.concat(chunks.map(c => Buffer.from(c.data || '', 'base64')));
+  res.setHeader('Content-Type', meta.mimeType || 'application/pdf');
+  res.setHeader('Content-Disposition', `inline; filename="${meta.filename || 'document.pdf'}"`);
+  res.setHeader('Cache-Control', 'public, max-age=86400');
+  return res.send(fullBuffer);
+});
+
+app.get('/api/media/:type/:id/:idx?', async (req, res) => {
+  const { type } = req.params;
+  const id = Number(req.params.id);
+  const idx = Number(req.params.idx || 0);
+  if (ensureMongoOr503(res)) return;
+
+  const modelMap = { news: News, products: Product, team: Team, 'hero-slides': HeroSlide };
+  const fileMap = { news: 'news.json', products: 'products.json', team: 'team.json', 'hero-slides': 'hero_slides.json' };
+  const Model = modelMap[type];
+  if (!Model) return res.status(404).send('Unknown media type');
+
+  let item = null;
+  try {
+    if (isMongoReady()) item = await Model.findOne({ id }).lean();
+  } catch (e) {}
+  if (!item && fileMap[type]) {
+    item = readData(fileMap[type], []).find(x => Number(x.id) === id);
+  }
+  if (!item) return res.status(404).send('Media not found');
+
+  let src = '';
+  if (Array.isArray(item.images) && item.images.length) {
+    src = item.images[idx] || item.images[0] || '';
+  } else {
+    src = item.image || '';
+  }
+
+  const parsed = parseDataUri(src);
+  if (parsed) {
+    res.setHeader('Content-Type', parsed.mime || 'image/jpeg');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    return res.send(parsed.buffer);
+  }
+  if (!src) return res.status(404).send('Image not found');
+  const redirectTarget = (src.startsWith('http://') || src.startsWith('https://') || src.startsWith('/')) ? src : '/' + src;
+  return res.redirect(redirectTarget);
 });
 
 // 4. Milestones CRUD
 app.get('/api/milestones', async (req, res) => {
   try {
+    if (ensureMongoOr503(res)) return;
     if (isMongoReady()) return res.json(await Milestone.find().sort({ year: 1 }).lean());
   } catch(e) { console.error('[Milestones GET]', e.message); }
   res.json(readData('milestones.json'));
@@ -308,15 +510,38 @@ app.delete('/api/milestones/:id', async (req, res) => {
 function sanitizeTeamListForResponse(list) {
   return (list || []).map(item => ({
     ...item,
+    image: (typeof item.image === 'string' && item.image.startsWith('data:')) ? `/api/media/team/${item.id}/0` : (item.image || '/assets/images/roshni_logo.jpg'),
     pdfUrl: (item.pdfUrl && item.pdfUrl.startsWith('data:')) ? `/api/team/${item.id}/pdf` : (item.pdfUrl || '')
   }));
 }
 
 app.get('/api/team', async (req, res) => {
   try {
+    if (ensureMongoOr503(res)) return;
     if (isMongoReady()) {
-      const list = await Team.find().sort({ createdAt: -1 }).lean();
-      return res.json(sanitizeTeamListForResponse(list));
+      const list = await Team.aggregate([
+        { $sort: { createdAt: -1 } },
+        {
+          $project: {
+            _id: 1, id: 1, name: 1, role: 1, category: 1, bio: 1, createdAt: 1,
+            image: {
+              $cond: [
+                { $eq: [{ $substrCP: [{ $ifNull: ['$image', ''] }, 0, 5] }, 'data:'] },
+                { $concat: ['/api/media/team/', { $toString: { $toLong: { $ifNull: ['$id', 0] } } }, '/0'] },
+                { $ifNull: ['$image', '/assets/images/roshni_logo.jpg'] }
+              ]
+            },
+            pdfUrl: {
+              $cond: [
+                { $eq: [{ $substrCP: [{ $ifNull: ['$pdfUrl', ''] }, 0, 5] }, 'data:'] },
+                { $concat: ['/api/team/', { $toString: { $toLong: { $ifNull: ['$id', 0] } } }, '/pdf'] },
+                { $ifNull: ['$pdfUrl', ''] }
+              ]
+            }
+          }
+        }
+      ]);
+      return res.json(list);
     }
   } catch(e) { console.error('[Team GET]', e.message); }
   res.json(sanitizeTeamListForResponse(readData('team.json')));
@@ -375,9 +600,12 @@ app.put('/api/team/:id', async (req, res) => {
     name: String(name).trim(),
     role: String(role).trim(),
     category: category || 'staff',
-    bio: bio ? String(bio).trim() : '',
-    image: image ? String(image).trim() : '/assets/images/roshni_logo.jpg'
+    bio: bio ? String(bio).trim() : ''
   };
+  const trimmedImage = image !== undefined ? String(image).trim() : '';
+  if (trimmedImage !== `/api/media/team/${id}/0`) {
+    updateFields.image = trimmedImage || '/assets/images/roshni_logo.jpg';
+  }
   const trimmedPdf = pdfUrl !== undefined ? String(pdfUrl).trim() : '';
   // Preserve existing stored Data URI if the edit form kept the virtual /api/team/:id/pdf path
   if (trimmedPdf !== `/api/team/${id}/pdf`) {
@@ -398,21 +626,29 @@ app.put('/api/team/:id', async (req, res) => {
 app.delete('/api/team/:id', async (req, res) => {
   const id = Number(req.params.id);
   try {
-    if (isMongoReady()) await Team.deleteOne({ id });
+    if (isMongoReady()) {
+      const existing = await Team.findOne({ id }).lean();
+      if (existing && existing.pdfUrl) await deleteStoredFileIfChunked(existing.pdfUrl);
+      await Team.deleteOne({ id });
+    }
   } catch(e) { console.error('[Team DELETE]', e.message); }
-  let list = readData('team.json'); writeData('team.json', list.filter(t => t.id !== id));
+  let list = readData('team.json');
+  const existingLocal = list.find(t => t.id === id);
+  if (existingLocal && existingLocal.pdfUrl) await deleteStoredFileIfChunked(existingLocal.pdfUrl);
+  writeData('team.json', list.filter(t => t.id !== id));
   res.json({ ok: true, message: 'Team member deleted.' });
 });
 
 // 5. Live Real-Time Statistics
 app.get('/api/stats', async (req, res) => {
   try {
+    if (ensureMongoOr503(res)) return;
     if (isMongoReady()) {
       const [contacts, volunteers, donations, orders, subscribers, news, events, products, milestones, settings] = await Promise.all([
         Contact.countDocuments(), Volunteer.countDocuments(), Donation.find().lean(),
         Order.find().lean(), Subscriber.countDocuments(), News.countDocuments(),
         Event.countDocuments(), Product.countDocuments(), Milestone.countDocuments(),
-        Settings.findOne().lean()
+        Settings.findOne({}, { sitePhotos: 0 }).lean()
       ]);
       const s = settings || { foundedYear: 1991, specialResidentsCount: 42, studentsEnrolledCount: 400, activeWorkshopsCount: 5, residentialHousesCount: 4 };
       const totalDonationAmount = donations.reduce((sum, d) => sum + (Number(d.amount) || 0), 0);
@@ -441,9 +677,45 @@ app.get('/api/stats', async (req, res) => {
 // 6. News & Media CRUD
 app.get('/api/news', async (req, res) => {
   try {
-    if (isMongoReady()) return res.json(await News.find().sort({ createdAt: -1 }).lean());
+    if (ensureMongoOr503(res)) return;
+    if (isMongoReady()) {
+      const list = await News.aggregate([
+        { $sort: { createdAt: -1 } },
+        {
+          $project: {
+            _id: 1, id: 1, title: 1, category: 1, date: 1, summary: 1, content: 1, createdAt: 1,
+            image: {
+              $cond: [
+                { $eq: [{ $substrCP: [{ $ifNull: ['$image', ''] }, 0, 5] }, 'data:'] },
+                { $concat: ['/api/media/news/', { $toString: { $toLong: { $ifNull: ['$id', 0] } } }, '/0'] },
+                '$image'
+              ]
+            },
+            images: {
+              $map: {
+                input: { $range: [0, { $size: { $ifNull: ['$images', []] } }] },
+                as: 'idx',
+                in: {
+                  $let: {
+                    vars: { item: { $arrayElemAt: ['$images', '$$idx'] } },
+                    in: {
+                      $cond: [
+                        { $eq: [{ $substrCP: [{ $ifNull: ['$$item', ''] }, 0, 5] }, 'data:'] },
+                        { $concat: ['/api/media/news/', { $toString: { $toLong: { $ifNull: ['$id', 0] } } }, '/', { $toString: '$$idx' }] },
+                        '$$item'
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]);
+      return res.json(list);
+    }
   } catch(e) { console.error('[News GET]', e.message); }
-  res.json(readData('news.json'));
+  res.json(readData('news.json').map(sanitizeNewsDoc));
 });
 
 app.post('/api/news', async (req, res) => {
@@ -454,11 +726,11 @@ app.post('/api/news', async (req, res) => {
   try {
     if (isMongoReady()) {
       const saved = await News.create(doc);
-      return res.status(201).json({ ok: true, data: saved.toObject() });
+      return res.status(201).json({ ok: true, data: sanitizeNewsDoc(saved.toObject()) });
     }
   } catch(e) { console.error('[News POST]', e.message); }
   const list = readData('news.json'); list.unshift(doc); writeData('news.json', list);
-  res.status(201).json({ ok: true, data: doc });
+  res.status(201).json({ ok: true, data: sanitizeNewsDoc(doc) });
 });
 
 app.delete('/api/news/:id', async (req, res) => {
@@ -473,6 +745,7 @@ app.delete('/api/news/:id', async (req, res) => {
 // 7. Events CRUD
 app.get('/api/events', async (req, res) => {
   try {
+    if (ensureMongoOr503(res)) return;
     if (isMongoReady()) return res.json(await Event.find().sort({ createdAt: -1 }).lean());
   } catch(e) { console.error('[Events GET]', e.message); }
   res.json(readData('events.json'));
@@ -504,9 +777,45 @@ app.delete('/api/events/:id', async (req, res) => {
 // 8. Products CRUD
 app.get('/api/products', async (req, res) => {
   try {
-    if (isMongoReady()) return res.json(await Product.find().sort({ createdAt: -1 }).lean());
+    if (ensureMongoOr503(res)) return;
+    if (isMongoReady()) {
+      const list = await Product.aggregate([
+        { $sort: { createdAt: -1 } },
+        {
+          $project: {
+            _id: 1, id: 1, category: 1, title: 1, workshop: 1, price: 1, icon: 1, desc: 1, inStock: 1, createdAt: 1,
+            image: {
+              $cond: [
+                { $eq: [{ $substrCP: [{ $ifNull: ['$image', ''] }, 0, 5] }, 'data:'] },
+                { $concat: ['/api/media/products/', { $toString: { $toLong: { $ifNull: ['$id', 0] } } }, '/0'] },
+                '$image'
+              ]
+            },
+            images: {
+              $map: {
+                input: { $range: [0, { $size: { $ifNull: ['$images', []] } }] },
+                as: 'idx',
+                in: {
+                  $let: {
+                    vars: { item: { $arrayElemAt: ['$images', '$$idx'] } },
+                    in: {
+                      $cond: [
+                        { $eq: [{ $substrCP: [{ $ifNull: ['$$item', ''] }, 0, 5] }, 'data:'] },
+                        { $concat: ['/api/media/products/', { $toString: { $toLong: { $ifNull: ['$id', 0] } } }, '/', { $toString: '$$idx' }] },
+                        '$$item'
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]);
+      return res.json(list);
+    }
   } catch(e) { console.error('[Products GET]', e.message); }
-  res.json(readData('products.json'));
+  res.json(readData('products.json').map(sanitizeProductDoc));
 });
 
 app.post('/api/products', async (req, res) => {
@@ -517,11 +826,11 @@ app.post('/api/products', async (req, res) => {
   try {
     if (isMongoReady()) {
       const saved = await Product.create(doc);
-      return res.status(201).json({ ok: true, data: saved.toObject() });
+      return res.status(201).json({ ok: true, data: sanitizeProductDoc(saved.toObject()) });
     }
   } catch(e) { console.error('[Products POST]', e.message); }
   const list = readData('products.json'); list.unshift(doc); writeData('products.json', list);
-  res.status(201).json({ ok: true, data: doc });
+  res.status(201).json({ ok: true, data: sanitizeProductDoc(doc) });
 });
 
 app.delete('/api/products/:id', async (req, res) => {
@@ -536,7 +845,25 @@ app.delete('/api/products/:id', async (req, res) => {
 // 9. Newsletters CRUD
 app.get('/api/newsletters', async (req, res) => {
   try {
-    if (isMongoReady()) return res.json(await Newsletter.find().sort({ createdAt: -1 }).lean());
+    if (ensureMongoOr503(res)) return;
+    if (isMongoReady()) {
+      const list = await Newsletter.aggregate([
+        { $sort: { createdAt: -1 } },
+        {
+          $project: {
+            _id: 1, id: 1, subject: 1, issueTitle: 1, sentDate: 1, previewText: 1, content: 1, sentToCount: 1, createdAt: 1,
+            pdfUrl: {
+              $cond: [
+                { $eq: [{ $substrCP: [{ $ifNull: ['$pdfUrl', ''] }, 0, 5] }, 'data:'] },
+                { $concat: ['/api/newsletters/', { $toString: { $toLong: { $ifNull: ['$id', 0] } } }, '/pdf'] },
+                { $ifNull: ['$pdfUrl', ''] }
+              ]
+            }
+          }
+        }
+      ]);
+      return res.json(list);
+    }
   } catch(e) { console.error('[Newsletters GET]', e.message); }
   res.json(readData('newsletters.json'));
 });
@@ -565,16 +892,41 @@ app.post('/api/newsletters', async (req, res) => {
 app.delete('/api/newsletters/:id', async (req, res) => {
   const id = Number(req.params.id);
   try {
-    if (isMongoReady()) await Newsletter.deleteOne({ id });
+    if (isMongoReady()) {
+      const existing = await Newsletter.findOne({ id }).lean();
+      if (existing && existing.pdfUrl) await deleteStoredFileIfChunked(existing.pdfUrl);
+      await Newsletter.deleteOne({ id });
+    }
   } catch(e) { console.error('[Newsletters DELETE]', e.message); }
-  let list = readData('newsletters.json'); writeData('newsletters.json', list.filter(n => n.id !== id));
+  let list = readData('newsletters.json');
+  const existingLocal = list.find(n => n.id === id);
+  if (existingLocal && existingLocal.pdfUrl) await deleteStoredFileIfChunked(existingLocal.pdfUrl);
+  writeData('newsletters.json', list.filter(n => n.id !== id));
   res.json({ ok: true, message: 'Newsletter deleted.' });
 });
 
 // 9b. Audit Reports CRUD
 app.get('/api/audit-reports', async (req, res) => {
   try {
-    if (isMongoReady()) return res.json(await AuditReport.find().sort({ fiscalYear: -1, createdAt: -1 }).lean());
+    if (ensureMongoOr503(res)) return;
+    if (isMongoReady()) {
+      const list = await AuditReport.aggregate([
+        { $sort: { fiscalYear: -1, createdAt: -1 } },
+        {
+          $project: {
+            _id: 1, id: 1, title: 1, fiscalYear: 1, auditorName: 1, publishedDate: 1, summary: 1, fileSize: 1, createdAt: 1,
+            pdfUrl: {
+              $cond: [
+                { $eq: [{ $substrCP: [{ $ifNull: ['$pdfUrl', ''] }, 0, 5] }, 'data:'] },
+                { $concat: ['/api/audit-reports/', { $toString: { $toLong: { $ifNull: ['$id', 0] } } }, '/pdf'] },
+                { $ifNull: ['$pdfUrl', ''] }
+              ]
+            }
+          }
+        }
+      ]);
+      return res.json(list);
+    }
   } catch(e) { console.error('[AuditReports GET]', e.message); }
   res.json(readData('audit_reports.json'));
 });
@@ -608,9 +960,16 @@ app.post('/api/audit-reports', async (req, res) => {
 app.delete('/api/audit-reports/:id', async (req, res) => {
   const id = Number(req.params.id);
   try {
-    if (isMongoReady()) await AuditReport.deleteOne({ id });
+    if (isMongoReady()) {
+      const existing = await AuditReport.findOne({ id }).lean();
+      if (existing && existing.pdfUrl) await deleteStoredFileIfChunked(existing.pdfUrl);
+      await AuditReport.deleteOne({ id });
+    }
   } catch(e) { console.error('[AuditReports DELETE]', e.message); }
-  let list = readData('audit_reports.json'); writeData('audit_reports.json', list.filter(a => a.id !== id));
+  let list = readData('audit_reports.json');
+  const existingLocal = list.find(a => a.id === id);
+  if (existingLocal && existingLocal.pdfUrl) await deleteStoredFileIfChunked(existingLocal.pdfUrl);
+  writeData('audit_reports.json', list.filter(a => a.id !== id));
   res.json({ ok: true, message: 'Audit report deleted.' });
 });
 
@@ -719,18 +1078,33 @@ const DEFAULT_HERO_SLIDES = [
 
 app.get('/api/hero-slides', async (req, res) => {
   try {
+    if (ensureMongoOr503(res)) return;
     if (isMongoReady()) {
-      let slides = await HeroSlide.find().sort({ order: 1, createdAt: 1 }).lean();
+      let slides = await HeroSlide.aggregate([
+        { $sort: { order: 1, createdAt: 1 } },
+        {
+          $project: {
+            _id: 1, id: 1, title: 1, tag: 1, quote: 1, badge1Val: 1, badge1Lbl: 1,
+            badge2Val: 1, badge2Lbl: 1, badge3Val: 1, badge3Lbl: 1, order: 1, createdAt: 1,
+            image: {
+              $cond: [
+                { $eq: [{ $substrCP: [{ $ifNull: ['$image', ''] }, 0, 5] }, 'data:'] },
+                { $concat: ['/api/media/hero-slides/', { $toString: { $toLong: { $ifNull: ['$id', 0] } } }, '/0'] },
+                '$image'
+              ]
+            }
+          }
+        }
+      ]);
       if (!slides || !slides.length) {
-        // seed initial slides into DB if empty
         await HeroSlide.insertMany(DEFAULT_HERO_SLIDES);
-        slides = await HeroSlide.find().sort({ order: 1, createdAt: 1 }).lean();
+        slides = (await HeroSlide.find().sort({ order: 1, createdAt: 1 }).lean()).map(sanitizeHeroSlideDoc);
       }
       return res.json(slides);
     }
   } catch(e) { console.error('[HeroSlides GET]', e.message); }
   const list = readData('hero_slides.json', DEFAULT_HERO_SLIDES);
-  res.json(list.length ? list : DEFAULT_HERO_SLIDES);
+  res.json((list.length ? list : DEFAULT_HERO_SLIDES).map(sanitizeHeroSlideDoc));
 });
 
 app.post('/api/hero-slides', async (req, res) => {
@@ -751,25 +1125,29 @@ app.post('/api/hero-slides', async (req, res) => {
   try {
     if (isMongoReady()) {
       const saved = await HeroSlide.create(doc);
-      return res.status(201).json({ ok: true, data: saved.toObject() });
+      return res.status(201).json({ ok: true, data: sanitizeHeroSlideDoc(saved.toObject()) });
     }
   } catch(e) { console.error('[HeroSlide POST]', e.message); }
   const list = readData('hero_slides.json', DEFAULT_HERO_SLIDES);
   list.push(doc);
   writeData('hero_slides.json', list);
-  res.status(201).json({ ok: true, data: doc });
+  res.status(201).json({ ok: true, data: sanitizeHeroSlideDoc(doc) });
 });
 
 app.put('/api/hero-slides/:id', async (req, res) => {
   const id = Number(req.params.id);
+  const patch = { ...req.body };
+  if (patch.image === `/api/media/hero-slides/${id}/0`) {
+    delete patch.image;
+  }
   try {
     if (isMongoReady()) {
-      const updated = await HeroSlide.findOneAndUpdate({ id }, { $set: req.body }, { new: true });
-      if (updated) return res.json({ ok: true, data: updated.toObject() });
+      const updated = await HeroSlide.findOneAndUpdate({ id }, { $set: patch }, { new: true });
+      if (updated) return res.json({ ok: true, data: sanitizeHeroSlideDoc(updated.toObject()) });
     }
   } catch(e) { console.error('[HeroSlide PUT]', e.message); }
   let list = readData('hero_slides.json', DEFAULT_HERO_SLIDES);
-  list = list.map(s => s.id === id ? { ...s, ...req.body } : s);
+  list = list.map(s => s.id === id ? { ...s, ...patch } : s);
   writeData('hero_slides.json', list);
   res.json({ ok: true });
 });
@@ -1976,22 +2354,40 @@ app.get('/admin', (req, res) => {
         });
       }
 
-      async function fetchJSON(url) {
-        try {
-          const res = await fetch(url);
-          return await res.json();
-        } catch(e) {
-          console.error(e);
-          return [];
+      async function parseApiResponse(res) {
+        const text = await res.text();
+        let json = null;
+        try { json = text ? JSON.parse(text) : {}; } catch (e) {}
+        if (!res.ok) {
+          const msg = (json && (json.error || json.message)) || text.slice(0, 140) || ('HTTP ' + res.status);
+          throw new Error(msg);
         }
+        return json || {};
       }
 
-      function handleFileSelected(slot, input) {
+      async function fetchJSON(url) {
+        for (let attempt = 0; attempt < 4; attempt++) {
+          try {
+            const res = await fetch(url, { cache: 'no-store' });
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            return await res.json();
+          } catch(e) {
+            if (attempt < 3) {
+              await new Promise(r => setTimeout(r, 1000 * (attempt + 1)));
+            } else {
+              console.error(e);
+              return [];
+            }
+          }
+        }
+        return [];
+      }
+
+      async function handleFileSelected(slot, input) {
         if (!input.files || !input.files[0]) return;
         const file = input.files[0];
-        const reader = new FileReader();
-        reader.onload = async function(e) {
-          const base64Data = e.target.result;
+        try {
+          const base64Data = await compressImageClient(file, 1400, 0.80);
           const previewEl = document.getElementById('preview-' + slot);
           if (previewEl) previewEl.src = base64Data;
           if (slot === 'monogram') {
@@ -1999,27 +2395,25 @@ app.get('/admin', (req, res) => {
             if (headerLogo) headerLogo.src = base64Data;
           }
 
-          try {
-            const res = await fetch('/api/upload', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ slot, base64Data, filename: file.name })
-            });
-            const json = await res.json();
-            if (json.ok) {
-              alert('✅ Your ' + slot + ' image was saved successfully and is now active across the website!');
-            } else {
-              alert('Upload failed: ' + (json.error || 'Server error'));
-            }
-          } catch(err) {
-            alert('Upload error: ' + err.message);
+          const res = await fetch('/api/upload', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ slot, base64Data, filename: file.name })
+          });
+          const json = await parseApiResponse(res);
+          if (json.ok) {
+            try { localStorage.removeItem('roshni_site_photos'); } catch(e) {}
+            alert('✅ Your ' + slot + ' image was saved successfully and is now active across the website!');
+          } else {
+            alert('Upload failed: ' + (json.error || 'Server error'));
           }
-        };
-        reader.readAsDataURL(file);
+        } catch(err) {
+          alert('Upload error: ' + err.message);
+        }
       }
 
       // Helper to compress images client-side before sending to server (prevents Vercel 4.5MB limit error)
-      function compressImageClient(file, maxDimension = 1600, quality = 0.82) {
+      function compressImageClient(file, maxDimension = 1200, quality = 0.78) {
         return new Promise((resolve) => {
           if (!file.type || !file.type.startsWith('image/')) {
             const reader = new FileReader();
@@ -2059,15 +2453,77 @@ app.get('/admin', (req, res) => {
         });
       }
 
-      // Helper to upload a single file via compressed base64
+      // Chunked uploader for large PDFs (>1.5MB) — stays well below Vercel's 4.5MB request limit
+      function readSliceAsBase64(blob) {
+        return new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = (e) => {
+            const res = e.target.result || '';
+            const idx = res.indexOf(',');
+            resolve(idx !== -1 ? res.slice(idx + 1) : res);
+          };
+          reader.onerror = () => reject(new Error('Failed to read file slice'));
+          reader.readAsDataURL(blob);
+        });
+      }
+
+      async function uploadFileChunked(file, statusEl) {
+        const CHUNK_SIZE = 1572864; // 1.5 MB binary -> ~2.0 MB JSON per request
+        const totalChunks = Math.max(1, Math.ceil(file.size / CHUNK_SIZE));
+        const fileId = 'f_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+        let finalUrl = '/api/files/' + fileId;
+
+        for (let i = 0; i < totalChunks; i++) {
+          const start = i * CHUNK_SIZE;
+          const end = Math.min(file.size, start + CHUNK_SIZE);
+          const slice = file.slice(start, end);
+          const b64 = await readSliceAsBase64(slice);
+          if (statusEl) {
+            statusEl.textContent = '⏳ Uploading PDF (' + (i + 1) + '/' + totalChunks + ')...';
+          }
+
+          let uploaded = false;
+          let lastErr = null;
+          for (let retry = 0; retry < 3 && !uploaded; retry++) {
+            try {
+              const res = await fetch('/api/upload-chunk', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  fileId,
+                  chunkIndex: i,
+                  totalChunks,
+                  filename: file.name,
+                  mimeType: file.type || 'application/pdf',
+                  data: b64
+                })
+              });
+              const json = await parseApiResponse(res);
+              if (!json.ok) throw new Error(json.error || 'Chunk upload failed');
+              finalUrl = json.url || finalUrl;
+              uploaded = true;
+            } catch (err) {
+              lastErr = err;
+              if (retry < 2) await new Promise(r => setTimeout(r, 800));
+            }
+          }
+          if (!uploaded) throw lastErr || new Error('Chunk upload failed');
+        }
+        return finalUrl;
+      }
+
+      // Helper to upload a single image file via compressed base64
       async function uploadFilePromise(file, slot = null) {
-        const base64Data = await compressImageClient(file);
+        let base64Data = await compressImageClient(file, 1200, 0.78);
+        if (base64Data.length > 2500000 && file.type && file.type.startsWith('image/')) {
+          base64Data = await compressImageClient(file, 900, 0.65);
+        }
         const res = await fetch('/api/upload', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ slot, base64Data, filename: file.name })
         });
-        const json = await res.json();
+        const json = await parseApiResponse(res);
         if (json.ok) return json.url;
         throw new Error(json.error || 'Upload failed');
       }
@@ -2159,7 +2615,7 @@ app.get('/admin', (req, res) => {
         }
       }
 
-      // Newsletter PDF Uploader
+      // Newsletter PDF Uploader (chunked — works for large PDFs on Vercel)
       async function handleNewsletterPdfUpload(input) {
         if (!input.files || !input.files[0]) return;
         const file = input.files[0];
@@ -2167,16 +2623,15 @@ app.get('/admin', (req, res) => {
         const inputEl = document.getElementById('newsletterPdfInput');
         statusEl.textContent = '⏳ Uploading PDF (' + file.name + ')...';
         try {
-          const url = await uploadFilePromise(file);
-          const cleanUrl = (url.startsWith('data:') || url.startsWith('http') || url.startsWith('/')) ? url : '/' + url;
-          inputEl.value = cleanUrl;
-          statusEl.innerHTML = '✅ <strong>PDF attached (' + file.name + ')!</strong><br><span style="color:#059669;font-weight:700;">👉 Now click "Broadcast to Subscribers & Publish to Web" to save!</span>';
+          const url = await uploadFileChunked(file, statusEl);
+          inputEl.value = url;
+          statusEl.innerHTML = '✅ <strong>PDF attached (' + escapeHtml(file.name) + ')!</strong><br><span style="color:#059669;font-weight:700;">👉 Now click "Broadcast to Subscribers & Publish to Web" to save!</span>';
         } catch(err) {
           statusEl.textContent = '❌ Upload failed: ' + err.message;
         }
       }
 
-      // Audit Report PDF Uploader
+      // Audit Report PDF Uploader (chunked — works for large PDFs on Vercel)
       async function handleAuditPdfUpload(input) {
         if (!input.files || !input.files[0]) return;
         const file = input.files[0];
@@ -2188,13 +2643,11 @@ app.get('/admin', (req, res) => {
 
         statusEl.textContent = '⏳ Uploading PDF Report (' + file.name + ')...';
         try {
-          const url = await uploadFilePromise(file);
-          const cleanUrl = (url.startsWith('data:') || url.startsWith('http') || url.startsWith('/')) ? url : '/' + url;
-          inputEl.value = cleanUrl;
+          const url = await uploadFileChunked(file, statusEl);
+          inputEl.value = url;
           const sz = (file.size / (1024 * 1024)).toFixed(1) + ' MB';
           if (sizeEl) sizeEl.value = sz;
 
-          // Auto-fill Title if empty based on file name
           if (titleInput && !titleInput.value) {
             titleInput.value = file.name.replace(/\.[^/.]+$/, '').replace(/[_-]/g, ' ');
           }
@@ -2202,7 +2655,7 @@ app.get('/admin', (req, res) => {
             yearInput.value = 'FY ' + new Date().getFullYear();
           }
 
-          statusEl.innerHTML = '✅ <strong>PDF attached (' + file.name + ' - ' + sz + ')!</strong><br><span style="color:#059669;font-weight:700;">👉 Now click the green "Publish Audit Report to Website" button below to save!</span>';
+          statusEl.innerHTML = '✅ <strong>PDF attached (' + escapeHtml(file.name) + ' - ' + sz + ')!</strong><br><span style="color:#059669;font-weight:700;">👉 Now click the green "Publish Audit Report to Website" button below to save!</span>';
         } catch(err) {
           statusEl.textContent = '❌ Upload failed: ' + err.message;
         }
@@ -2533,28 +2986,21 @@ app.get('/admin', (req, res) => {
         }
       }
 
-      function handleTeamPdfUpload(input) {
+      async function handleTeamPdfUpload(input) {
         if (!input.files || !input.files[0]) return;
         const file = input.files[0];
         const statusEl = document.getElementById('teamPdfStatus');
         const pdfInput = document.getElementById('teamPdfInput');
         const clearBtn = document.getElementById('btnClearTeamPdf');
-        if (file.size > 3.2 * 1024 * 1024) {
-          alert('Please upload a PDF smaller than 3.2 MB so it can be stored safely.');
-          input.value = '';
-          return;
-        }
-        statusEl.textContent = '⏳ Reading PDF (' + file.name + ')...';
-        const reader = new FileReader();
-        reader.onload = function(ev) {
-          pdfInput.value = ev.target.result;
+        statusEl.textContent = '⏳ Uploading PDF (' + file.name + ')...';
+        try {
+          const url = await uploadFileChunked(file, statusEl);
+          pdfInput.value = url;
           if (clearBtn) clearBtn.style.display = 'inline-block';
           statusEl.textContent = '✅ PDF attached (' + file.name + ') — click Save Profile!';
-        };
-        reader.onerror = function() {
-          statusEl.textContent = '❌ Failed to read PDF file.';
-        };
-        reader.readAsDataURL(file);
+        } catch (err) {
+          statusEl.textContent = '❌ Upload failed: ' + err.message;
+        }
       }
 
       function clearTeamPdf() {
@@ -2625,8 +3071,8 @@ app.get('/admin', (req, res) => {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(data)
           });
-          const json = await res.json();
-          if (res.ok && json.ok) {
+          const json = await parseApiResponse(res);
+          if (json.ok) {
             alert(editId ? '✅ Profile updated successfully!' : '✅ Profile added successfully! It will now appear on the About Us page.');
             resetTeamForm();
             loadAllData();
@@ -2634,7 +3080,7 @@ app.get('/admin', (req, res) => {
             alert('Failed to save profile: ' + (json.error || 'Server error'));
           }
         } catch(err) {
-          alert('Network error while saving profile: ' + err.message);
+          alert('Save error: ' + err.message);
         }
       }
 
@@ -2684,8 +3130,8 @@ app.get('/admin', (req, res) => {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(data)
           });
-          const json = await res.json();
-          if (res.ok && json.ok) {
+          const json = await parseApiResponse(res);
+          if (json.ok) {
             alert('✅ Article with pictures published successfully!');
             e.target.reset();
             window._newsUploadedUrls = [];
@@ -2715,8 +3161,8 @@ app.get('/admin', (req, res) => {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(data)
           });
-          const json = await res.json();
-          if (res.ok && json.ok) {
+          const json = await parseApiResponse(res);
+          if (json.ok) {
             alert('✅ Product with pictures added to catalog!');
             e.target.reset();
             window._prodUploadedUrls = [];
@@ -2764,8 +3210,8 @@ app.get('/admin', (req, res) => {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(data)
           });
-          const json = await res.json();
-          if (res.ok && json.ok) {
+          const json = await parseApiResponse(res);
+          if (json.ok) {
             alert('✅ Newsletter broadcast recorded and published!');
             e.target.reset();
             const pdfStatus = document.getElementById('newsletterPdfStatus');
@@ -2795,8 +3241,8 @@ app.get('/admin', (req, res) => {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(data)
           });
-          const json = await res.json();
-          if (res.ok && json.ok) {
+          const json = await parseApiResponse(res);
+          if (json.ok) {
             alert(editId ? '✅ Slide updated successfully!' : '✅ Slide added to Homepage slider!');
             resetSlideForm();
             loadAllData();
@@ -2878,8 +3324,8 @@ app.get('/admin', (req, res) => {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(data)
           });
-          const json = await res.json();
-          if (res.ok && json.ok) {
+          const json = await parseApiResponse(res);
+          if (json.ok) {
             alert('✅ Audit Report successfully published and available to public!');
             e.target.reset();
             const pdfStatus = document.getElementById('auditPdfStatus');
