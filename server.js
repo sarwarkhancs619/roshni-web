@@ -139,7 +139,9 @@ function sanitizeSitePhotosMap(sitePhotos) {
   const out = {};
   for (const [slot, val] of Object.entries(sitePhotos)) {
     if (typeof val === 'string' && val.startsWith('data:') && SITE_SLOT_MAP[slot]) {
-      out[slot] = `/assets/images/${SITE_SLOT_MAP[slot]}?v=${quickVersionHash(val)}`;
+      out[slot] = `/api/site-photo/${slot}?v=${quickVersionHash(val)}`;
+    } else if (typeof val === 'string' && val.startsWith('/assets/images/') && SITE_SLOT_MAP[slot]) {
+      out[slot] = `/api/site-photo/${slot}`;
     } else {
       out[slot] = val;
     }
@@ -204,6 +206,17 @@ const SITE_SLOT_MAP = {
   about: 'about_page.jpg',
   volunteer: 'volunteer_page.jpg',
   cbr: 'cbr_program.jpg'
+};
+const SITE_SLOT_FALLBACKS = {
+  monogram: '/assets/images/roshni_logo.jpg',
+  village: '/assets/images/village_community.jpg',
+  school: '/assets/images/green_earth_school.jpg',
+  bakery: '/assets/images/organic_bakery.jpg',
+  farm: '/assets/images/organic_farm.jpg',
+  crafts: '/assets/images/crafts_workshop.jpg',
+  about: '/assets/images/village_community.jpg',
+  volunteer: '/assets/images/crafts_workshop.jpg',
+  cbr: '/assets/images/village_community.jpg'
 };
 const FILENAME_TO_SLOT = Object.fromEntries(Object.entries(SITE_SLOT_MAP).map(([k, v]) => [v, k]));
 
@@ -367,8 +380,36 @@ app.post('/api/upload', async (req, res) => {
     fs.writeFileSync(targetPath, buffer);
   } catch(e) {}
 
-  const publicUrl = (slot && slotMap[slot]) ? `/assets/images/${slotMap[slot]}?v=${quickVersionHash(dataUri)}` : dataUri;
+  const publicUrl = (slot && slotMap[slot]) ? `/api/site-photo/${slot}?v=${quickVersionHash(dataUri)}` : dataUri;
   res.json({ ok: true, slot, url: publicUrl, dataUri, filename: targetFilename });
+});
+
+app.get('/api/site-photo/:slot', async (req, res) => {
+  const slot = String(req.params.slot || '').trim();
+  if (!SITE_SLOT_MAP[slot]) return res.status(404).send('Unknown photo slot');
+  if (ensureMongoOr503(res)) return;
+  try {
+    let val = null;
+    if (isMongoReady()) {
+      const settings = await Settings.findOne({}, { [`sitePhotos.${slot}`]: 1 }).lean();
+      val = settings && settings.sitePhotos && settings.sitePhotos[slot];
+    } else {
+      const localDoc = readData('settings.json', {});
+      val = localDoc && localDoc.sitePhotos && localDoc.sitePhotos[slot];
+    }
+    const parsed = parseDataUri(val);
+    if (parsed) {
+      res.setHeader('Content-Type', parsed.mime || 'image/jpeg');
+      res.setHeader('Cache-Control', req.query.v ? 'public, max-age=86400' : 'no-cache, must-revalidate');
+      return res.send(parsed.buffer);
+    }
+    if (val && typeof val === 'string' && !val.startsWith('/assets/images/about_page') && !val.startsWith('/assets/images/volunteer_page') && !val.startsWith('/assets/images/cbr_program')) {
+      return res.redirect(val.startsWith('/') || val.startsWith('http') ? val : '/' + val);
+    }
+  } catch (e) {
+    console.error('[SitePhoto API GET]', e.message);
+  }
+  return res.redirect(SITE_SLOT_FALLBACKS[slot] || '/assets/images/village_community.jpg');
 });
 
 app.post('/api/upload-chunk', async (req, res) => {

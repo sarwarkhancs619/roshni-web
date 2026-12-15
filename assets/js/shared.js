@@ -192,18 +192,19 @@ document.addEventListener('DOMContentLoaded', () => {
     'crafts_workshop.jpg': 'crafts'
   };
   let lastSitePhotos = null;
+  const isBrokenLegacySlotUrl = (url) => typeof url === 'string' && /\/assets\/images\/(about_page|volunteer_page|cbr_program)\.jpg/i.test(url);
   function applyMap(sitePhotos) {
     if (!sitePhotos) return;
     lastSitePhotos = sitePhotos;
     document.querySelectorAll('img').forEach(img => {
       const dataSlot = img.getAttribute('data-site-photo');
-      if (dataSlot && sitePhotos[dataSlot]) {
+      if (dataSlot && sitePhotos[dataSlot] && !isBrokenLegacySlotUrl(sitePhotos[dataSlot])) {
         if (img.src !== sitePhotos[dataSlot]) img.src = sitePhotos[dataSlot];
         return;
       }
       const src = img.getAttribute('src') || '';
       for (const [fname, slot] of Object.entries(filenameToSlot)) {
-        if (src.endsWith(fname) && sitePhotos[slot]) {
+        if (src.endsWith(fname) && sitePhotos[slot] && !isBrokenLegacySlotUrl(sitePhotos[slot])) {
           if (img.src !== sitePhotos[slot]) img.src = sitePhotos[slot];
           break;
         }
