@@ -33,6 +33,7 @@
       width: 100%;
       height: 100%;
       object-fit: cover;
+      object-position: center top;
       transition: transform 0.4s ease, opacity 0.25s ease;
     }
     .card:hover .media-card-img img {
@@ -327,9 +328,10 @@
       <i class="fas fa-times"></i>
     </button>
     
-    <!-- Photo Box -->
-    <div id="modalPhotoContainer" style="position:relative;">
-      <img id="modalMainImg" class="modal-gallery-main" src="" alt="Article photo" onerror="this.onerror=null;this.src='/assets/images/village_community.jpg';">
+    <!-- Photo / Video Box -->
+    <div id="modalPhotoContainer" style="position:relative;background:#0F172A;">
+      <video id="modalVideoPlayer" controls playsinline style="display:none;width:100%;max-height:420px;background:#000;"></video>
+      <img id="modalMainImg" class="modal-gallery-main" src="" alt="Article photo" style="object-fit:contain;background:#0F172A;" onerror="this.onerror=null;this.src='/assets/images/village_community.jpg';">
       <div id="modalThumbsStrip" class="news-thumbs-strip" style="background:#0F172A;padding:0.6rem 1rem;"></div>
     </div>
 
@@ -490,8 +492,11 @@
     ALL_EVENTS_DATA = eventsData || [];
     const eventsGrid = document.getElementById('dynamicEventsGrid');
     if (eventsGrid && ALL_EVENTS_DATA.length) {
-        eventsGrid.innerHTML = ALL_EVENTS_DATA.map(ev => `
+        eventsGrid.innerHTML = ALL_EVENTS_DATA.map(ev => {
+          const evImg = (ev.images && ev.images.length) ? ev.images[0] : (ev.image || '');
+          return `
           <div class="event-card" onclick="openEventModal(${ev.id})" data-reveal>
+            ${evImg ? `<div style="border-radius:0.85rem;overflow:hidden;height:180px;background:#0F172A;margin-bottom:0.25rem;"><img src="${evImg}" alt="${escapeHtml(ev.title)}" style="width:100%;height:100%;object-fit:cover;object-position:center top;display:block;" onerror="this.parentElement.style.display='none'"></div>` : ''}
             <div style="display:flex;justify-content:space-between;align-items:start;">
               <span class="badge badge-orange">${ev.category || 'Event'}</span>
               <div style="text-align:right;">
@@ -506,7 +511,8 @@
               <span style="color:#1E40AF;font-weight:700;font-size:0.8rem;"><i class="fas fa-expand"></i> Details</span>
             </div>
           </div>
-        `).join('');
+        `;
+        }).join('');
       }
   }
 
@@ -556,6 +562,15 @@
     document.getElementById('modalContent').textContent = item.content || item.summary || '';
 
     const mainImg = document.getElementById('modalMainImg');
+    const vidEl = document.getElementById('modalVideoPlayer');
+    if (item.video && vidEl) {
+      vidEl.src = item.video;
+      vidEl.style.display = 'block';
+    } else if (vidEl) {
+      vidEl.pause();
+      vidEl.removeAttribute('src');
+      vidEl.style.display = 'none';
+    }
     mainImg.src = imgList[0];
     mainImg.style.display = 'block';
 
@@ -604,9 +619,28 @@
     document.getElementById('modalContent').textContent = ev.description || 'Join us for this special gathering at Roshni Village. Everyone is welcome to attend and participate with our community friends.';
 
     const mainImg = document.getElementById('modalMainImg');
-    mainImg.src = 'assets/images/village_community.jpg';
+    const vidEl = document.getElementById('modalVideoPlayer');
+    if (vidEl) {
+      vidEl.pause();
+      vidEl.removeAttribute('src');
+      vidEl.style.display = 'none';
+    }
+    const evImgs = (ev.images && ev.images.length) ? ev.images : (ev.image ? [ev.image] : ['/assets/images/village_community.jpg']);
+    window._currentModalImages = evImgs;
+    mainImg.src = evImgs[0];
     mainImg.style.display = 'block';
-    document.getElementById('modalThumbsStrip').style.display = 'none';
+    const thumbsContainer = document.getElementById('modalThumbsStrip');
+    if (evImgs.length > 1) {
+      thumbsContainer.style.display = 'flex';
+      thumbsContainer.innerHTML = evImgs.map((img, idx) => `
+        <button type="button" class="news-thumb-btn ${idx === 0 ? 'active' : ''}" onclick="switchModalImage(${idx}, this)">
+          <img src="${img}" alt="Event photo ${idx + 1}">
+        </button>
+      `).join('');
+    } else {
+      thumbsContainer.style.display = 'none';
+      thumbsContainer.innerHTML = '';
+    }
 
     document.getElementById('articleModal').classList.add('open');
     document.body.style.overflow = 'hidden';
@@ -620,9 +654,28 @@
     document.getElementById('modalContent').textContent = `Residents of Roshni Village, children of Green Earth School, along with visiting parents and international volunteers gathered to celebrate our annual Autumn Harvest. Fresh whole-grain bread baked in our wood-fired stone oven was shared amidst theater, songs, and lantern walks.\n\nThe festival marks the transition of seasons and embodies the Camphill spirit of community celebration, life-sharing, and thanksgiving for the fruits of our biodynamic soil. Guests were treated to fresh produce, artisanal teas, and handmade gifts from the village craft studios.`;
 
     const mainImg = document.getElementById('modalMainImg');
-    mainImg.src = 'assets/images/village_community.jpg';
+    const vidEl = document.getElementById('modalVideoPlayer');
+    if (vidEl) {
+      vidEl.pause();
+      vidEl.removeAttribute('src');
+      vidEl.style.display = 'none';
+    }
+    const evImgs = (ev.images && ev.images.length) ? ev.images : (ev.image ? [ev.image] : ['/assets/images/village_community.jpg']);
+    window._currentModalImages = evImgs;
+    mainImg.src = evImgs[0];
     mainImg.style.display = 'block';
-    document.getElementById('modalThumbsStrip').style.display = 'none';
+    const thumbsContainer = document.getElementById('modalThumbsStrip');
+    if (evImgs.length > 1) {
+      thumbsContainer.style.display = 'flex';
+      thumbsContainer.innerHTML = evImgs.map((img, idx) => `
+        <button type="button" class="news-thumb-btn ${idx === 0 ? 'active' : ''}" onclick="switchModalImage(${idx}, this)">
+          <img src="${img}" alt="Event photo ${idx + 1}">
+        </button>
+      `).join('');
+    } else {
+      thumbsContainer.style.display = 'none';
+      thumbsContainer.innerHTML = '';
+    }
 
     document.getElementById('articleModal').classList.add('open');
     document.body.style.overflow = 'hidden';

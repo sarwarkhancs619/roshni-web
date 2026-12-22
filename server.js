@@ -731,7 +731,7 @@ app.get('/api/news', async (req, res) => {
         { $sort: { createdAt: -1 } },
         {
           $project: {
-            _id: 1, id: 1, title: 1, category: 1, date: 1, summary: 1, content: 1, createdAt: 1,
+            _id: 1, id: 1, title: 1, category: 1, date: 1, summary: 1, content: 1, video: 1, createdAt: 1,
             image: {
               $cond: [
                 { $eq: [{ $substrCP: [{ $ifNull: ['$image', ''] }, 0, 5] }, 'data:'] },
@@ -767,10 +767,10 @@ app.get('/api/news', async (req, res) => {
 });
 
 app.post('/api/news', async (req, res) => {
-  const { title, category, date, image, images, summary, content } = req.body;
+  const { title, category, date, image, images, video, summary, content } = req.body;
   if (!title || !summary) return res.status(400).json({ ok: false, error: 'Title and summary are required.' });
   const imgList = parseImageList(images, image, 'assets/images/village_community.jpg');
-  const doc = { id: Date.now(), title: String(title).trim(), category: category || 'Village Life', date: date || new Date().toISOString().split('T')[0], image: imgList[0], images: imgList, summary: String(summary).trim(), content: content ? String(content).trim() : String(summary).trim(), createdAt: new Date() };
+  const doc = { id: Date.now(), title: String(title).trim(), category: category || 'Village Life', date: date || new Date().toISOString().split('T')[0], image: imgList[0], images: imgList, video: video ? String(video).trim() : '', summary: String(summary).trim(), content: content ? String(content).trim() : String(summary).trim(), createdAt: new Date() };
   try {
     if (isMongoReady()) {
       const saved = await News.create(doc);
@@ -786,7 +786,7 @@ app.delete('/api/news/:id', async (req, res) => {
   try {
     if (isMongoReady()) {
       const existing = await News.findOne({ id }).lean();
-      if (existing) await deleteStoredFileIfChunked([existing.image, ...(existing.images || [])]);
+      if (existing) await deleteStoredFileIfChunked([existing.image, existing.video, ...(existing.images || [])]);
       await News.deleteOne({ id });
     }
   } catch(e) { console.error('[News DELETE]', e.message); }
@@ -807,9 +807,10 @@ app.get('/api/events', async (req, res) => {
 });
 
 app.post('/api/events', async (req, res) => {
-  const { title, date, time, location, category, description } = req.body;
+  const { title, date, time, location, category, image, images, description } = req.body;
   if (!title || !date) return res.status(400).json({ ok: false, error: 'Title and date are required.' });
-  const doc = { id: Date.now(), title: String(title).trim(), date: String(date).trim(), time: time || '10:00 AM', location: location || 'Roshni Village, Bedian Road, Lahore', category: category || 'Community Event', description: description ? String(description).trim() : '', createdAt: new Date() };
+  const imgList = parseImageList(images, image, '');
+  const doc = { id: Date.now(), title: String(title).trim(), date: String(date).trim(), time: time || '10:00 AM', location: location || 'Roshni Village, Bedian Road, Lahore', category: category || 'Community Event', image: imgList[0] || '', images: imgList, description: description ? String(description).trim() : '', createdAt: new Date() };
   try {
     if (isMongoReady()) {
       const saved = await Event.create(doc);
@@ -823,7 +824,11 @@ app.post('/api/events', async (req, res) => {
 app.delete('/api/events/:id', async (req, res) => {
   const id = Number(req.params.id);
   try {
-    if (isMongoReady()) await Event.deleteOne({ id });
+    if (isMongoReady()) {
+      const existing = await Event.findOne({ id }).lean();
+      if (existing) await deleteStoredFileIfChunked([existing.image, ...(existing.images || [])]);
+      await Event.deleteOne({ id });
+    }
   } catch(e) { console.error('[Events DELETE]', e.message); }
   let list = readData('events.json'); writeData('events.json', list.filter(e => e.id !== id));
   res.json({ ok: true, message: 'Event deleted.' });
@@ -1146,7 +1151,7 @@ app.get('/api/hero-slides', async (req, res) => {
         { $sort: { order: 1, createdAt: 1 } },
         {
           $project: {
-            _id: 1, id: 1, title: 1, tag: 1, quote: 1, badge1Val: 1, badge1Lbl: 1,
+            _id: 1, id: 1, title: 1, tag: 1, quote: 1, video: 1, badge1Val: 1, badge1Lbl: 1,
             badge2Val: 1, badge2Lbl: 1, badge3Val: 1, badge3Lbl: 1, order: 1, createdAt: 1,
             image: {
               $cond: [
@@ -1170,14 +1175,15 @@ app.get('/api/hero-slides', async (req, res) => {
 });
 
 app.post('/api/hero-slides', async (req, res) => {
-  const { title, tag, quote, image, badge1Val, badge1Lbl, badge2Val, badge2Lbl, badge3Val, badge3Lbl, order } = req.body;
-  if (!title || !image) return res.status(400).json({ ok: false, error: 'Title and image are required.' });
+  const { title, tag, quote, image, video, badge1Val, badge1Lbl, badge2Val, badge2Lbl, badge3Val, badge3Lbl, order } = req.body;
+  if (!title || (!image && !video)) return res.status(400).json({ ok: false, error: 'Title and photo or video are required.' });
   const doc = {
     id: Date.now(),
     title: String(title).trim(),
     tag: tag ? String(tag).trim() : '',
     quote: quote ? String(quote).trim() : '',
-    image: String(image).trim(),
+    image: image ? String(image).trim() : '/assets/images/village_community.jpg',
+    video: video ? String(video).trim() : '',
     badge1Val: badge1Val || '', badge1Lbl: badge1Lbl || '',
     badge2Val: badge2Val || '', badge2Lbl: badge2Lbl || '',
     badge3Val: badge3Val || '', badge3Lbl: badge3Lbl || '',
@@ -1219,7 +1225,7 @@ app.delete('/api/hero-slides/:id', async (req, res) => {
   try {
     if (isMongoReady()) {
       const existing = await HeroSlide.findOne({ id }).lean();
-      if (existing) await deleteStoredFileIfChunked(existing.image);
+      if (existing) await deleteStoredFileIfChunked([existing.image, existing.video]);
       await HeroSlide.deleteOne({ id });
     }
   } catch(e) { console.error('[HeroSlide DELETE]', e.message); }
@@ -1269,6 +1275,28 @@ app.get('/api/volunteers', async (req, res) => {
   res.json(readData('volunteers.json'));
 });
 
+async function notifyVolunteerEmail(doc) {
+  try {
+    if (!process.env.SMTP_HOST || !process.env.SMTP_USER || !process.env.SMTP_PASS) return;
+    const nodemailer = require('nodemailer');
+    const transporter = nodemailer.createTransport({
+      host: process.env.SMTP_HOST,
+      port: Number(process.env.SMTP_PORT || 465),
+      secure: Number(process.env.SMTP_PORT || 465) === 465,
+      auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS }
+    });
+    await transporter.sendMail({
+      from: `"Roshni Website" <${process.env.SMTP_USER}>`,
+      to: 'pr@roshni.org.pk',
+      replyTo: doc.email,
+      subject: `New Volunteer Application: ${doc.name} (${doc.volunteerType})`,
+      text: `Name: ${doc.name}\nAge: ${doc.age}\nEmail: ${doc.email}\nPhone: ${doc.phone}\nCity: ${doc.city}\nFormat: ${doc.volunteerType}\nInterest: ${doc.areaOfInterest}\n\nMotivation:\n${doc.motivation}`
+    });
+  } catch (err) {
+    console.warn('[Volunteer Email]', err.message);
+  }
+}
+
 app.post('/api/volunteer', async (req, res) => {
   const { name, age, email, phone, city, volunteerType, areaOfInterest, motivation } = req.body;
   if (!name || !email || !phone) return res.status(400).json({ ok: false, error: 'Missing required fields.' });
@@ -1276,10 +1304,12 @@ app.post('/api/volunteer', async (req, res) => {
   try {
     if (isMongoReady()) {
       const saved = await Volunteer.create(doc);
+      notifyVolunteerEmail(doc);
       return res.status(201).json({ ok: true, id: saved.id, message: 'Volunteer application submitted!' });
     }
   } catch(e) { console.error('[Volunteer POST]', e.message); }
   const list = readData('volunteers.json'); list.unshift(doc); writeData('volunteers.json', list);
+  notifyVolunteerEmail(doc);
   res.status(201).json({ ok: true, id: doc.id, message: 'Volunteer application submitted!' });
 });
 
@@ -1979,8 +2009,20 @@ app.get('/admin', (req, res) => {
                 </button>
                 <span id="slideUploadStatus" style="font-size:0.75rem;color:#1E40AF;font-weight:600;"></span>
               </div>
-              <input type="text" name="image" id="slideImageInput" required placeholder="/assets/images/village_community.jpg or upload above" class="form-control">
+              <input type="text" name="image" id="slideImageInput" placeholder="/assets/images/village_community.jpg or upload above" class="form-control">
               <div id="slidePhotoPreview" style="margin-top:0.5rem;"></div>
+            </div>
+
+            <div class="form-group" style="margin-top:1rem;">
+              <label>Slide Video (Optional - MP4 / WebM)</label>
+              <div style="display:flex;gap:0.75rem;align-items:center;flex-wrap:wrap;margin-bottom:0.5rem;">
+                <input type="file" id="slideVideoFile" accept="video/*" style="display:none;" onchange="handleSlideVideoUpload(this)">
+                <button type="button" onclick="document.getElementById('slideVideoFile').click()" style="background:#7C3AED;color:#fff;border:none;padding:0.5rem 1.25rem;border-radius:9999px;font-size:0.8rem;font-weight:700;cursor:pointer;">
+                  <i class="fas fa-video" style="margin-right:4px;"></i> Upload Slide Video
+                </button>
+                <span id="slideVideoStatus" style="font-size:0.75rem;color:#7C3AED;font-weight:600;"></span>
+              </div>
+              <input type="text" name="video" id="slideVideoInput" placeholder="Upload video above or paste MP4 URL (optional)" class="form-control">
             </div>
 
             <div style="margin-top:1rem;background:#fff;border:1px solid #E2E8F0;border-radius:0.75rem;padding:1rem;">
@@ -2068,6 +2110,18 @@ app.get('/admin', (req, res) => {
               <input type="text" id="newsImagesInput" name="images" value="" class="form-control" placeholder="Upload photos above — paths fill in automatically">
               <div id="newsUploadThumbs" style="display:flex;gap:6px;margin-top:0.5rem;flex-wrap:wrap;"></div>
               <small style="color:#64748B;font-size:0.75rem;">Click the button to select photos from your device — paths will automatically fill in above.</small>
+            </div>
+
+            <div class="form-group">
+              <label>News Video (Optional - MP4 / WebM)</label>
+              <div style="display:flex;gap:0.75rem;margin-bottom:0.5rem;flex-wrap:wrap;align-items:center;">
+                <input type="file" id="newsVideoFile" accept="video/*" style="display:none;" onchange="handleNewsVideoUpload(this)">
+                <button type="button" onclick="document.getElementById('newsVideoFile').click()" style="background:#7C3AED;color:#fff;border:none;padding:0.5rem 1.25rem;border-radius:9999px;font-size:0.8rem;font-weight:700;cursor:pointer;">
+                  <i class="fas fa-video" style="margin-right:4px;"></i> Upload Video from Computer / Phone
+                </button>
+                <span id="newsVideoStatus" style="font-size:0.75rem;color:#7C3AED;font-weight:600;"></span>
+              </div>
+              <input type="text" id="newsVideoInput" name="video" value="" class="form-control" placeholder="Upload video above or paste video URL (optional)">
             </div>
 
             <div class="form-group">
@@ -2201,6 +2255,18 @@ app.get('/admin', (req, res) => {
             <div class="form-group">
               <label>Location</label>
               <input type="text" name="location" value="Roshni Village, Karbath Soling, Bedian Road, Lahore" class="form-control">
+            </div>
+            <div class="form-group">
+              <label>Event Photos (Optional)</label>
+              <div style="display:flex;gap:0.75rem;margin-bottom:0.5rem;flex-wrap:wrap;align-items:center;">
+                <input type="file" id="file-event-upload" accept="image/*" multiple style="display:none;" onchange="handleEventPhotoUpload(this)">
+                <button type="button" onclick="document.getElementById('file-event-upload').click()" class="btn-gradient" style="padding:0.5rem 1.25rem;border-radius:9999px;font-size:0.8rem;font-weight:700;">
+                  <i class="fas fa-camera" style="margin-right:4px;"></i> Upload Event Photos
+                </button>
+                <span id="eventUploadStatus" style="font-size:0.75rem;color:#1E40AF;font-weight:600;"></span>
+              </div>
+              <input type="text" id="eventImagesInput" name="images" value="" class="form-control" placeholder="Upload photos above — paths fill in automatically">
+              <div id="eventUploadThumbs" style="display:flex;gap:6px;margin-top:0.5rem;flex-wrap:wrap;"></div>
             </div>
             <div class="form-group">
               <label>Description *</label>
@@ -2958,16 +3024,20 @@ app.get('/admin', (req, res) => {
         }).join('') || '<tr><td colspan="7" style="text-align:center;color:#94A3B8;">No products in catalog.</td></tr>';
 
         // Render Events
-        document.getElementById('eventsTableBody').innerHTML = events.map(e => \`
+        document.getElementById('eventsTableBody').innerHTML = events.map(e => {
+          const evImg = (e.images && e.images.length) ? e.images[0] : (e.image || '');
+          const thumb = evImg ? \`<img src="\${evImg}" class="img-preview-thumb" style="margin-right:6px;vertical-align:middle;" onerror="this.style.display='none'">\` : '';
+          return \`
           <tr>
             <td><strong>\${e.date}</strong><br><small style="color:#64748B;">\${escapeHtml(e.time || '')}</small></td>
             <td><span class="badge badge-orange">\${escapeHtml(e.category)}</span></td>
-            <td><strong>\${escapeHtml(e.title)}</strong></td>
+            <td>\${thumb}<strong>\${escapeHtml(e.title)}</strong></td>
             <td>\${escapeHtml(e.location)}</td>
             <td>\${escapeHtml(e.description)}</td>
             <td><button onclick="deleteItem('/api/events/\${e.id}')" class="btn-del"><i class="fas fa-trash"></i> Delete</button></td>
           </tr>
-        \`).join('') || '<tr><td colspan="6" style="text-align:center;color:#94A3B8;">No scheduled events.</td></tr>';
+        \`;
+        }).join('') || '<tr><td colspan="6" style="text-align:center;color:#94A3B8;">No scheduled events.</td></tr>';
 
         // Render Newsletters
         document.getElementById('newsletterTableBody').innerHTML = newsletters.map(nl => {
@@ -3245,6 +3315,8 @@ app.get('/admin', (req, res) => {
             if (thumbs) thumbs.innerHTML = '';
             const status = document.getElementById('newsUploadStatus');
             if (status) status.textContent = '';
+            const vidStat = document.getElementById('newsVideoStatus');
+            if (vidStat) vidStat.textContent = '';
             loadAllData();
           } else {
             alert('Failed to publish article: ' + (json.error || 'Server error'));
@@ -3285,19 +3357,73 @@ app.get('/admin', (req, res) => {
         }
       }
 
+      async function handleNewsVideoUpload(input) {
+        if (!input.files || !input.files[0]) return;
+        const file = input.files[0];
+        const statusEl = document.getElementById('newsVideoStatus');
+        const inputEl = document.getElementById('newsVideoInput');
+        statusEl.textContent = '⏳ Uploading video (' + file.name + ')...';
+        try {
+          const url = await uploadFileChunked(file, statusEl, 'vid', file.name, file.type || 'video/mp4');
+          inputEl.value = url;
+          statusEl.textContent = '✅ Video uploaded & attached! Click "Publish Live Article" below.';
+        } catch (err) {
+          statusEl.textContent = '❌ Video upload failed: ' + err.message;
+        }
+      }
+
+      window._eventUploadedUrls = [];
+      async function handleEventPhotoUpload(input) {
+        if (!input.files || !input.files.length) return;
+        const statusEl = document.getElementById('eventUploadStatus');
+        const thumbsEl = document.getElementById('eventUploadThumbs');
+        const inputEl = document.getElementById('eventImagesInput');
+        statusEl.textContent = '⏳ Uploading ' + input.files.length + ' photo(s)...';
+        const files = Array.from(input.files);
+        const uploadedUrls = [];
+        thumbsEl.innerHTML = '';
+        for (const file of files) {
+          try {
+            const { url, previewSrc } = await uploadImageChunked(file, statusEl);
+            uploadedUrls.push(url);
+            const img = document.createElement('img');
+            img.src = previewSrc;
+            img.className = 'img-preview-thumb';
+            img.style.border = '2px solid #F97316';
+            thumbsEl.appendChild(img);
+          } catch (err) { console.error(err); }
+        }
+        window._eventUploadedUrls = uploadedUrls;
+        if (uploadedUrls.length) {
+          inputEl.value = uploadedUrls.join(', ');
+          statusEl.textContent = '✅ ' + uploadedUrls.length + ' photo(s) uploaded! Click "Schedule Event" below.';
+        } else {
+          statusEl.textContent = '❌ Could not upload event photos.';
+        }
+      }
+
       async function handleAddEvent(e) {
         e.preventDefault();
         const data = Object.fromEntries(new FormData(e.target).entries());
+        if (window._eventUploadedUrls && window._eventUploadedUrls.length) {
+          data.images = window._eventUploadedUrls;
+          data.image = window._eventUploadedUrls[0];
+        }
         try {
           const res = await fetch('/api/events', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(data)
           });
-          const json = await res.json();
-          if (res.ok && json.ok) {
+          const json = await parseApiResponse(res);
+          if (json.ok) {
             alert('✅ Event scheduled successfully!');
             e.target.reset();
+            window._eventUploadedUrls = [];
+            const thumbs = document.getElementById('eventUploadThumbs');
+            if (thumbs) thumbs.innerHTML = '';
+            const status = document.getElementById('eventUploadStatus');
+            if (status) status.textContent = '';
             loadAllData();
           } else {
             alert('Failed to schedule event: ' + (json.error || 'Server error'));
@@ -3334,8 +3460,8 @@ app.get('/admin', (req, res) => {
       async function handleAddHeroSlide(e) {
         e.preventDefault();
         const data = Object.fromEntries(new FormData(e.target).entries());
-        if (!data.title || !data.image) {
-          alert('Title and Image are required.');
+        if (!data.title || (!data.image && !data.video)) {
+          alert('Title and Photo or Video are required.');
           return;
         }
         const editId = document.getElementById('slideEditId').value;
@@ -3371,6 +3497,8 @@ app.get('/admin', (req, res) => {
         document.getElementById('slideQuoteInput').value = s.quote || '';
         document.getElementById('slideOrderInput').value = s.order !== undefined ? s.order : 0;
         document.getElementById('slideImageInput').value = s.image || '';
+        document.getElementById('slideVideoInput').value = s.video || '';
+        document.getElementById('slideVideoStatus').textContent = s.video ? '✅ Video attached' : '';
         document.getElementById('slideB1Val').value = s.badge1Val || '';
         document.getElementById('slideB1Lbl').value = s.badge1Lbl || '';
         document.getElementById('slideB2Val').value = s.badge2Val || '';
@@ -3395,12 +3523,32 @@ app.get('/admin', (req, res) => {
         if (editId) editId.value = '';
         const imgInput = document.getElementById('slideImageInput');
         if (imgInput) imgInput.value = '';
+        const vidInput = document.getElementById('slideVideoInput');
+        if (vidInput) vidInput.value = '';
+        const vidStat = document.getElementById('slideVideoStatus');
+        if (vidStat) vidStat.textContent = '';
         const prev = document.getElementById('slidePhotoPreview');
         if (prev) prev.innerHTML = '';
         const stat = document.getElementById('slideUploadStatus');
         if (stat) stat.textContent = '';
         const btn = document.getElementById('btnSaveHeroSlide');
         if (btn) btn.innerHTML = '<i class="fas fa-save" style="margin-right:6px;"></i> Save Slide to Homepage';
+      }
+
+      async function handleSlideVideoUpload(input) {
+        if (!input.files || !input.files[0]) return;
+        const file = input.files[0];
+        const statusEl = document.getElementById('slideVideoStatus');
+        const vidInput = document.getElementById('slideVideoInput');
+        statusEl.textContent = '⏳ Uploading slide video (' + file.name + ')...';
+        try {
+          const url = await uploadFileChunked(file, statusEl, 'vid', file.name, file.type || 'video/mp4');
+          vidInput.value = url;
+          statusEl.innerHTML = '✅ <strong>Video uploaded &amp; ready!</strong> Now click <strong>Save / Update Slide</strong> below.';
+        } catch(err) {
+          console.error(err);
+          statusEl.textContent = '❌ Video upload failed: ' + err.message;
+        }
       }
 
       async function handleSlidePhotoUpload(input) {
