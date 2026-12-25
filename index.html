@@ -769,10 +769,10 @@
           const slidesHtml = slides.map((s, idx) => `
             <div class="hero-slide ${idx === 0 ? 'active' : ''}" data-slide="${idx}">
               ${s.video
-                ? `<video src="${s.video}" autoplay muted loop playsinline controls style="width:100%;height:100%;object-fit:cover;display:block;background:#0F172A;"></video>`
+                ? `<video src="${s.video}" autoplay muted playsinline controls onended="nextHeroSlide(); resumeHeroSlider();" style="width:100%;height:100%;object-fit:cover;display:block;background:#0F172A;position:relative;z-index:2;"></video>`
                 : `<img src="${s.image}" alt="${s.title}" onerror="this.onerror=null;this.src='/assets/images/village_community.jpg';">`
               }
-              <div class="hero-slide-overlay">
+              <div class="hero-slide-overlay" style="${s.video ? 'pointer-events:none;z-index:1;padding-bottom:3.5rem;' : ''}">
                 ${s.tag ? `
                   <div class="tag-gradient" style="align-self:flex-start;background:rgba(255,255,255,0.25);backdrop-filter:blur(6px);color:#fff;border-color:rgba(255,255,255,0.4);margin-bottom:0.5rem;font-size:0.75rem;font-weight:700;">
                     ${s.tag}
@@ -843,8 +843,23 @@
       currentHeroSlide = index;
 
       slides.forEach((s, idx) => {
-        s.classList.toggle('active', idx === currentHeroSlide);
+        const isActive = idx === currentHeroSlide;
+        s.classList.toggle('active', isActive);
+        const vid = s.querySelector('video');
+        if (vid) {
+          if (isActive) {
+            pauseHeroSlider();
+            vid.currentTime = 0;
+            vid.play().catch(() => {});
+          } else {
+            vid.pause();
+          }
+        }
       });
+      const activeSlide = slides[currentHeroSlide];
+      if (activeSlide && !activeSlide.querySelector('video')) {
+        startHeroTimer();
+      }
       dots.forEach((d, idx) => {
         d.classList.toggle('active', idx === currentHeroSlide);
       });

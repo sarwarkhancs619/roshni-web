@@ -203,6 +203,9 @@ const SITE_SLOT_MAP = {
   bakery: 'organic_bakery.jpg',
   farm: 'organic_farm.jpg',
   crafts: 'crafts_workshop.jpg',
+  textile: 'textile_workshop.jpg',
+  woodwork: 'woodwork_workshop.jpg',
+  art: 'art_workshop.jpg',
   about: 'about_page.jpg',
   volunteer: 'volunteer_page.jpg',
   cbr: 'cbr_program.jpg'
@@ -214,6 +217,9 @@ const SITE_SLOT_FALLBACKS = {
   bakery: '/assets/images/organic_bakery.jpg',
   farm: '/assets/images/organic_farm.jpg',
   crafts: '/assets/images/crafts_workshop.jpg',
+  textile: '/assets/images/crafts_workshop.jpg',
+  woodwork: '/assets/images/crafts_workshop.jpg',
+  art: '/assets/images/crafts_workshop.jpg',
   about: '/assets/images/village_community.jpg',
   volunteer: '/assets/images/crafts_workshop.jpg',
   cbr: '/assets/images/village_community.jpg'
@@ -1841,16 +1847,42 @@ app.get('/admin', (req, res) => {
             </button>
           </div>
 
-          <!-- Slot 6: Crafts Studio -->
+          <!-- Slot 6: Textile Workshop -->
           <div class="upload-slot-card">
-            <h4 style="font-weight:700;color:#1E3A8A;margin-bottom:0.5rem;"><i class="fas fa-tools" style="color:#9333EA;"></i> Handloom &amp; Crafts Photo</h4>
-            <p style="font-size:0.75rem;color:#64748B;margin-bottom:1rem;">Actual picture of handloom weavers, woodwork, or candles.</p>
+            <h4 style="font-weight:700;color:#1E3A8A;margin-bottom:0.5rem;"><i class="fas fa-tshirt" style="color:#1E40AF;"></i> Textile &amp; Handloom Workshop</h4>
+            <p style="font-size:0.75rem;color:#64748B;margin-bottom:1rem;">Photo for the Textile &amp; Handloom Workshop.</p>
             <div style="margin-bottom:1rem;">
-              <img id="preview-crafts" src="/assets/images/crafts_workshop.jpg" style="width:100%;height:110px;border-radius:8px;object-fit:cover;border:1px solid #E2E8F0;display:block;">
+              <img id="preview-textile" src="/assets/images/crafts_workshop.jpg" style="width:100%;height:110px;border-radius:8px;object-fit:cover;border:1px solid #E2E8F0;display:block;">
             </div>
-            <input type="file" id="file-crafts" accept="image/*" style="display:none;" onchange="handleFileSelected('crafts', this)">
-            <button onclick="document.getElementById('file-crafts').click()" class="btn-gradient" style="padding:0.55rem 1.25rem;border-radius:9999px;font-size:0.8rem;font-weight:700;">
-              <i class="fas fa-upload"></i> Upload Crafts Photo
+            <input type="file" id="file-textile" accept="image/*" style="display:none;" onchange="handleFileSelected('textile', this)">
+            <button onclick="document.getElementById('file-textile').click()" class="btn-gradient" style="padding:0.55rem 1.25rem;border-radius:9999px;font-size:0.8rem;font-weight:700;">
+              <i class="fas fa-upload"></i> Upload Textile Photo
+            </button>
+          </div>
+
+          <!-- Slot 6b: Carpentry & Wood Workshop -->
+          <div class="upload-slot-card">
+            <h4 style="font-weight:700;color:#1E3A8A;margin-bottom:0.5rem;"><i class="fas fa-hammer" style="color:#B45309;"></i> Carpentry &amp; Wood Workshop</h4>
+            <p style="font-size:0.75rem;color:#64748B;margin-bottom:1rem;">Photo for the Carpentry &amp; Wood Workshop.</p>
+            <div style="margin-bottom:1rem;">
+              <img id="preview-woodwork" src="/assets/images/crafts_workshop.jpg" style="width:100%;height:110px;border-radius:8px;object-fit:cover;border:1px solid #E2E8F0;display:block;">
+            </div>
+            <input type="file" id="file-woodwork" accept="image/*" style="display:none;" onchange="handleFileSelected('woodwork', this)">
+            <button onclick="document.getElementById('file-woodwork').click()" class="btn-gradient" style="padding:0.55rem 1.25rem;border-radius:9999px;font-size:0.8rem;font-weight:700;">
+              <i class="fas fa-upload"></i> Upload Woodwork Photo
+            </button>
+          </div>
+
+          <!-- Slot 6c: Art & Candle Workshop -->
+          <div class="upload-slot-card">
+            <h4 style="font-weight:700;color:#1E3A8A;margin-bottom:0.5rem;"><i class="fas fa-palette" style="color:#9333EA;"></i> Art &amp; Candle Workshop</h4>
+            <p style="font-size:0.75rem;color:#64748B;margin-bottom:1rem;">Photo for the Art &amp; Candle Workshop.</p>
+            <div style="margin-bottom:1rem;">
+              <img id="preview-art" src="/assets/images/crafts_workshop.jpg" style="width:100%;height:110px;border-radius:8px;object-fit:cover;border:1px solid #E2E8F0;display:block;">
+            </div>
+            <input type="file" id="file-art" accept="image/*" style="display:none;" onchange="handleFileSelected('art', this)">
+            <button onclick="document.getElementById('file-art').click()" class="btn-gradient" style="padding:0.55rem 1.25rem;border-radius:9999px;font-size:0.8rem;font-weight:700;">
+              <i class="fas fa-upload"></i> Upload Art Photo
             </button>
           </div>
 
