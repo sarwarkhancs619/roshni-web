@@ -798,7 +798,7 @@
           const slidesHtml = slides.map((s, idx) => `
             <div class="hero-slide ${idx === 0 ? 'active' : ''}" data-slide="${idx}">
               ${s.video
-                ? `<video src="${s.video}" autoplay muted playsinline controls onended="nextHeroSlide(); resumeHeroSlider();" style="width:100%;height:100%;object-fit:cover;display:block;background:#0F172A;position:relative;z-index:2;"></video>`
+                ? `<video src="${s.video}" autoplay muted playsinline controls onended="nextHeroSlide(); resumeHeroSlider();" style="width:100%;height:100%;object-fit:contain;display:block;background:#0F172A;position:relative;z-index:2;"></video>`
                 : `<img src="${s.image}" alt="${s.title}" onerror="this.onerror=null;this.src='/assets/images/village_community.jpg';">`
               }
               <div class="hero-slide-overlay" style="${s.video ? 'pointer-events:none;z-index:1;padding-bottom:3.5rem;' : ''}">
