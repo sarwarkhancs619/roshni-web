@@ -2464,8 +2464,20 @@ app.get('/admin', (req, res) => {
 
       <!-- TAB 9: VOLUNTEERS -->
       <div id="view-volunteers" class="admin-card" style="display:none;">
-        <h2 class="serif-heading" style="font-size:1.4rem;color:#1E3A8A;margin-bottom:0.25rem;">Live Volunteer Applications</h2>
-        <p style="color:#64748B;font-size:0.85rem;margin-bottom:1.5rem;">Registered applicants waiting for community orientation.</p>
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:1rem;margin-bottom:1.5rem;">
+          <div>
+            <h2 class="serif-heading" style="font-size:1.4rem;color:#1E3A8A;margin-bottom:0.25rem;">Volunteer Applications &amp; Google Form</h2>
+            <p style="color:#64748B;font-size:0.85rem;margin:0;">Official Google Volunteer Form (responses sent to pr@roshni.org.pk) and recorded applications.</p>
+          </div>
+          <div style="display:flex;gap:0.75rem;flex-wrap:wrap;">
+            <a href="https://docs.google.com/forms/d/e/1FAIpQLSdhccZbakLLECjm188F-3ws_C9sKgsTgLrHQSvGPD7hZEjeeg/viewform" target="_blank" rel="noopener" class="btn-gradient" style="padding:0.55rem 1.2rem;border-radius:9999px;font-size:0.8rem;font-weight:700;text-decoration:none;">
+              <i class="fab fa-google" style="margin-right:4px;"></i> Open Google Form
+            </a>
+            <button type="button" onclick="downloadVolunteersPDF()" style="background:#EF4444;color:#fff;border:none;padding:0.55rem 1.2rem;border-radius:9999px;font-size:0.8rem;font-weight:700;cursor:pointer;">
+              <i class="fas fa-file-pdf" style="margin-right:4px;"></i> Download PDF
+            </button>
+          </div>
+        </div>
         <div style="overflow-x:auto;">
           <table class="data-table">
             <thead>
@@ -3656,6 +3668,16 @@ app.get('/admin', (req, res) => {
       function escapeHtml(str) {
         if (!str) return '';
         return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#039;');
+      }
+
+      function downloadVolunteersPDF() {
+        const w = window.open('', '_blank');
+        if (!w) { alert('Please allow popups to download/print PDF.'); return; }
+        const rows = document.getElementById('volunteersTableBody').innerHTML;
+        w.document.write('<html><head><title>Roshni Volunteer Applications</title><style>body{font-family:Arial,sans-serif;padding:24px;}h1{color:#1E3A8A;}table{width:100%;border-collapse:collapse;margin-top:16px;font-size:12px;}th,td{border:1px solid #CBD5E1;padding:8px;text-align:left;}th{background:#F1F5F9;}button,.btn-del{display:none;}</style></head><body><h1>Roshni Association — Volunteer Applications</h1><table><thead><tr><th>Date</th><th>Name</th><th>Age</th><th>Contact</th><th>City</th><th>Format</th><th>Interest</th><th>Motivation</th><th></th></tr></thead><tbody>' + rows + '</tbody></table></body></html>');
+        w.document.close();
+        w.focus();
+        setTimeout(() => { w.print(); }, 300);
       }
 
       window.addEventListener('DOMContentLoaded', loadAllData);
