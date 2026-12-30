@@ -1,152 +1,118 @@
 /**
- * i18n.js — Lightweight English <-> German (EN | DE) translator for Roshni Association.
- * Persists selection in localStorage ('roshni-lang') and translates static + dynamic DOM text.
+ * i18n.js — Full-site English <-> German (EN | DE) switcher powered by Google Translate
+ * with a clean custom toggle button in nav.js and hidden Google toolbar.
  */
 (function () {
-  const DE_MAP = {
-    'Home': 'Startseite',
-    'About Us': 'Über uns',
-    'About Us & History': 'Über uns & Geschichte',
-    'Audit Reports': 'Prüfberichte',
-    'Audit & Financial Reports': 'Prüf- & Finanzberichte',
-    'Projects': 'Projekte',
-    'Our Initiatives & CBR': 'Unsere Initiativen & CBR',
-    'Volunteer': 'Freiwillige',
-    'Volunteer With Us': 'Freiwillig helfen',
-    'Volunteer Opportunities': 'Freiwilligenarbeit',
-    'Shop': 'Shop',
-    'Artisanal Shop': 'Handwerksshop',
-    'News & Media': 'Neuigkeiten & Medien',
-    'Contact': 'Kontakt',
-    'Contact Us': 'Kontaktieren Sie uns',
-    'Contact & Location': 'Kontakt & Standort',
-    'Contact Our Office': 'Unser Büro kontaktieren',
-    '💛 Support Us': '💛 Unterstützen',
-    'Support Us': 'Unterstützen Sie uns',
-    'Donate Now': 'Jetzt spenden',
-    'Explore Our Projects': 'Projekte entdecken',
-    '🤝 Volunteer With Us': '🤝 Freiwillig helfen',
-    'Become a Volunteer': 'Freiwilliger werden',
-    'Learn About CBR': 'Mehr über CBR',
-    'Read Article': 'Artikel lesen',
-    'View More': 'Mehr ansehen',
-    'Add to Cart': 'In den Warenkorb',
-    'Checkout': 'Zur Kasse',
-    'Subscribe': 'Abonnieren',
-    'Send Message': 'Nachricht senden',
-    'Explore Pages': 'Seiten entdecken',
-    'Our Core Programs': 'Unsere Kernprogramme',
-    'Get in Touch': 'Kontakt aufnehmen',
-    'Society for the Welfare of Special Persons': 'Gesellschaft für das Wohl besonderer Menschen',
-    'Society For Welfare of Special Persons': 'Gesellschaft für das Wohl besonderer Menschen',
-    'Welfare of Special Persons': 'Wohl besonderer Menschen',
-    'Community Volunteers': 'Gemeinschaftsfreiwillige',
-    'Active Registered Volunteers': 'Aktive registrierte Freiwillige',
-    'Years of Service': 'Jahre im Dienst',
-    'Residents in Care': 'Bewohner in Betreuung',
-    'Pupils Enrolled': 'Eingeschriebene Schüler',
-    'Our Mission & Impact': 'Unsere Mission & Wirkung',
-    'Latest News & Stories': 'Aktuelle Nachrichten & Geschichten',
-    'Upcoming Events & Festivals': 'Kommende Veranstaltungen & Feste',
-    'Our Artisanal Workshops': 'Unsere Handwerkswerkstätten',
-    'Roshni Village Community': 'Roshni Dorf-Gemeinschaft',
-    'Green Earth Waldorf School': 'Green Earth Waldorfschule',
-    'Community Based Rehab (CBR)': 'Gemeindenahe Rehabilitation (CBR)',
-    'Roshni Organic Bakery': 'Roshni Bio-Bäckerei',
-    'Biodynamic Farm and Dairy': 'Biodynamischer Bauernhof & Molkerei',
-    'Textile & Handloom Workshop': 'Textil- & Handweberei',
-    'Carpentry & Wood Workshop': 'Schreinerei & Holzwerkstatt',
-    'Art & Candle Workshop': 'Kunst- & Kerzenwerkstatt',
-    'Sponsor a Child or Resident': 'Patenschaft übernehmen',
-    'Become Part of Our Living Story': 'Werden Sie Teil unserer Geschichte',
-    'Volunteer Application Form': 'Bewerbungsformular für Freiwillige',
-    'Visiting Hours:': 'Besuchszeiten:',
-    'By prior appointment only.': 'Nur nach vorheriger Terminvereinbarung.',
-    'All Profiles': 'Alle Profile',
-    'Board of Trustees': 'Kuratorium',
-    'Community Living (House Parents)': 'Gemeinschaftsleben (Hauseltern)',
-    'Staff & Workshop Masters': 'Mitarbeiter & Werkstattleiter',
-    'Loading products…': 'Produkte werden geladen…',
-    'No news published yet.': 'Noch keine Neuigkeiten veröffentlicht.',
-    'No audit reports published yet.': 'Noch keine Prüfberichte veröffentlicht.'
-  };
+  // Hide Google Translate top banner & attribution cleanly
+  const style = document.createElement('style');
+  style.textContent = `
+    .goog-te-banner-frame.skiptranslate,
+    iframe.skiptranslate,
+    #goog-gt-tt,
+    .goog-te-balloon-frame {
+      display: none !important;
+    }
+    body {
+      top: 0px !important;
+      position: static !important;
+    }
+    .goog-text-highlight {
+      background: transparent !important;
+      box-shadow: none !important;
+    }
+    #google_translate_element {
+      display: none !important;
+    }
+  `;
+  document.head.appendChild(style);
 
-  const originalTextMap = new WeakMap();
-  let currentLang = localStorage.getItem('roshni-lang') || 'en';
-  let isApplying = false;
+  function getCurrentLang() {
+    const m = document.cookie.match(/(?:^|;\s*)googtrans=([^;]+)/);
+    if (m && m[1] && m[1].endsWith('/de')) return 'de';
+    return localStorage.getItem('roshni-lang') || 'en';
+  }
 
-  function updateToggleButtons() {
+  function setGoogTransCookie(lang) {
+    const val = lang === 'de' ? '/en/de' : '/en/en';
+    document.cookie = `googtrans=${val}; path=/`;
+    const host = location.hostname;
+    if (host && host.includes('.')) {
+      document.cookie = `googtrans=${val}; path=/; domain=.${host}`;
+    }
+  }
+
+  function updateToggleButtons(lang) {
     const btn = document.getElementById('langToggleBtn');
-    if (btn) btn.textContent = currentLang === 'de' ? 'EN' : 'DE';
+    if (btn) btn.textContent = lang === 'de' ? 'EN' : 'DE';
     const mob = document.getElementById('mobileLangToggleBtn');
-    if (mob) mob.textContent = currentLang === 'de' ? '🌐 Language: Deutsch (Switch to EN)' : '🌐 Language: English (Auf DE wechseln)';
-    document.documentElement.lang = currentLang;
-  }
-
-  function translateNode(node) {
-    if (!node || node.nodeType !== Node.TEXT_NODE) return;
-    const parent = node.parentElement;
-    if (!parent || ['SCRIPT', 'STYLE', 'TEXTAREA', 'INPUT', 'SELECT', 'OPTION'].includes(parent.tagName)) return;
-
-    if (!originalTextMap.has(node)) {
-      originalTextMap.set(node, node.nodeValue);
-    }
-    const orig = originalTextMap.get(node);
-    const trimmed = orig.trim();
-    if (!trimmed) return;
-
-    if (currentLang === 'de') {
-      if (DE_MAP[trimmed]) {
-        const leading = orig.match(/^\s*/)[0];
-        const trailing = orig.match(/\s*$/)[0];
-        node.nodeValue = leading + DE_MAP[trimmed] + trailing;
-      }
-    } else {
-      if (node.nodeValue !== orig) {
-        node.nodeValue = orig;
-      }
+    if (mob) {
+      mob.textContent = lang === 'de'
+        ? '🌐 Language: Deutsch (Switch to EN)'
+        : '🌐 Language: English (Auf DE wechseln)';
     }
   }
 
-  function applyLanguage(root = document.body) {
-    if (!root || isApplying) return;
-    isApplying = true;
-    try {
-      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
-      let n;
-      while ((n = walker.nextNode())) {
-        translateNode(n);
-      }
-      updateToggleButtons();
-    } finally {
-      isApplying = false;
-    }
+  function triggerGoogleCombo(lang) {
+    const combo = document.querySelector('.goog-te-combo');
+    if (!combo) return false;
+    combo.value = lang;
+    combo.dispatchEvent(new Event('change'));
+    return true;
   }
 
   window.toggleSiteLanguage = function () {
-    currentLang = currentLang === 'de' ? 'en' : 'de';
-    localStorage.setItem('roshni-lang', currentLang);
-    applyLanguage(document.body);
+    const next = getCurrentLang() === 'de' ? 'en' : 'de';
+    localStorage.setItem('roshni-lang', next);
+    setGoogTransCookie(next);
+    updateToggleButtons(next);
+    if (!triggerGoogleCombo(next)) {
+      location.reload();
+    } else if (next === 'en') {
+      // Ensure clean restore to original English
+      setTimeout(() => {
+        if (document.documentElement.classList.contains('translated-ltr')) {
+          location.reload();
+        }
+      }, 250);
+    }
   };
 
-  window.getSiteLanguage = function () {
-    return currentLang;
+  window.getSiteLanguage = getCurrentLang;
+
+  window.googleTranslateElementInit = function () {
+    if (!window.google || !window.google.translate) return;
+    new window.google.translate.TranslateElement(
+      { pageLanguage: 'en', includedLanguages: 'en,de', autoDisplay: false },
+      'google_translate_element'
+    );
+    const saved = getCurrentLang();
+    updateToggleButtons(saved);
+    if (saved === 'de') {
+      setTimeout(() => triggerGoogleCombo('de'), 300);
+    }
   };
 
-  function initI18n() {
-    applyLanguage(document.body);
-    let timer = null;
-    const obs = new MutationObserver(() => {
-      if (currentLang !== 'de') return;
-      clearTimeout(timer);
-      timer = setTimeout(() => applyLanguage(document.body), 120);
-    });
-    obs.observe(document.body, { childList: true, subtree: true });
+  function mountTranslate() {
+    if (!document.getElementById('google_translate_element')) {
+      const div = document.createElement('div');
+      div.id = 'google_translate_element';
+      document.body.appendChild(div);
+    }
+    const saved = getCurrentLang();
+    setGoogTransCookie(saved);
+    updateToggleButtons(saved);
+
+    if (!document.querySelector('script[src*="translate_a/element.js"]')) {
+      const s = document.createElement('script');
+      s.src = '//translate.google.com/translate_a/element.js?cb=googleTranslateElementInit';
+      s.async = true;
+      document.body.appendChild(s);
+    }
   }
 
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', initI18n);
+    document.addEventListener('DOMContentLoaded', mountTranslate);
   } else {
-    initI18n();
+    mountTranslate();
   }
 })();
