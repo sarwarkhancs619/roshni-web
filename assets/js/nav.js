@@ -37,9 +37,10 @@
       <div style="display:flex;align-items:center;gap:1.25rem;">
         <span>📞 +92 42 37167791</span>
         <span>✉️ pr@roshni.org.pk</span>
-        <div class="font-ctrl" style="border-left:1px solid rgba(255,255,255,0.2);padding-left:0.75rem;">
+        <div class="font-ctrl" style="border-left:1px solid rgba(255,255,255,0.2);padding-left:0.75rem;display:flex;align-items:center;gap:0.35rem;">
           <button onclick="adjustFontSize(1)" title="Increase text size" aria-label="Increase text size">A+</button>
           <button onclick="adjustFontSize(-1)" title="Decrease text size" aria-label="Decrease text size">A-</button>
+          <button id="langToggleBtn" onclick="toggleSiteLanguage && toggleSiteLanguage()" title="Switch Language (English / Deutsch)" aria-label="Switch Language" style="margin-left:0.35rem;background:rgba(255,255,255,0.18);border:1px solid rgba(255,255,255,0.35);color:#fff;padding:0.15rem 0.55rem;border-radius:9999px;font-size:0.72rem;font-weight:700;cursor:pointer;">DE</button>
         </div>
       </div>
     </div>
@@ -70,6 +71,7 @@
     <!-- Mobile nav -->
     <nav class="mobile-nav" id="mobileNav">
       ${mobileLinks}
+      <a href="javascript:void(0)" id="mobileLangToggleBtn" onclick="toggleSiteLanguage && toggleSiteLanguage()" style="font-weight:700;color:#1E40AF;">🌐 Language: EN / DE</a>
     </nav>
   </header>
   `;

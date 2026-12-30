@@ -1,5 +1,13 @@
 /* ===== ROSHNI ASSOCIATION - SHARED JS ===== */
 
+// Load German/English i18n helper on every page
+(function loadI18nScript() {
+  if (document.querySelector('script[src*="/assets/js/i18n.js"]')) return;
+  const s = document.createElement('script');
+  s.src = '/assets/js/i18n.js';
+  document.head.appendChild(s);
+})();
+
 // ── Font Size Accessibility ──────────────────────────────────────────────────
 function adjustFontSize(dir) {
   const body = document.body;
