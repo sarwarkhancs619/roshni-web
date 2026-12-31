@@ -277,7 +277,7 @@ function renderAuditReportsCards() {
     container.innerHTML = '<div style="text-align:center;padding:2rem;color:#64748B;grid-column:1/-1;">No audit reports published yet.</div>';
     return;
   }
-  container.innerHTML = allAuditReports.map(ar => {
+  const renderAuditCard = (ar) => {
     const pdfHref = (ar.pdfUrl && ar.pdfUrl.startsWith('data:')) ? `/api/audit-reports/${ar.id}/pdf` : (ar.pdfUrl || '#');
     return `
     <div class="card" style="padding:2rem;display:flex;flex-direction:column;justify-content:space-between;border:1px solid #E2E8F0;background:#fff;border-radius:1.25rem;" data-reveal>
@@ -310,7 +310,28 @@ function renderAuditReportsCards() {
         </a>
       </div>
     </div>
-  `;}).join('');
+  `;};
+  container.innerHTML = allAuditReports.slice(0, 3).map(renderAuditCard).join('');
+  const archivedAudits = allAuditReports.slice(3);
+  let auditArch = document.getElementById('auditArchiveSection');
+  if (archivedAudits.length > 0) {
+    if (!auditArch) {
+      auditArch = document.createElement('div');
+      auditArch.id = 'auditArchiveSection';
+      auditArch.style.marginTop = '2.5rem';
+      container.parentElement.appendChild(auditArch);
+    }
+    auditArch.innerHTML = `
+      <details style="background:#fff;border:1px solid #E2E8F0;border-radius:1rem;padding:1.25rem 1.5rem;">
+        <summary style="cursor:pointer;font-weight:700;color:#1E3A8A;font-size:1.05rem;">
+          <i class="fas fa-archive" style="color:#F97316;margin-right:6px;"></i> Audit Reports Archive (${archivedAudits.length} older reports)
+        </summary>
+        <div class="grid-3" style="margin-top:1.5rem;">${archivedAudits.map(renderAuditCard).join('')}</div>
+      </details>
+    `;
+  } else if (auditArch) {
+    auditArch.remove();
+  }
 }
 
 function filterTeam(cat, btn) {

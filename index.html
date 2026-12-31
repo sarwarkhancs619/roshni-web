@@ -939,7 +939,7 @@
           return;
         }
 
-        track.innerHTML = newsItems.map(item => {
+        track.innerHTML = newsItems.slice(0, 3).map(item => {
           const normalizeSrc = (src) => {
             if (!src) return '/assets/images/village_community.jpg';
             if (src.startsWith('data:') || src.startsWith('http://') || src.startsWith('https://')) return src;

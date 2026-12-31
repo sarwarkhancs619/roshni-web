@@ -418,7 +418,7 @@
           featuredSec.style.display = 'none';
         }
 
-        newsGrid.innerHTML = ALL_NEWS_DATA.map((item, index) => {
+        const renderNewsCard = (item) => {
           const normalizeSrc = (src) => {
             if (!src) return '/assets/images/village_community.jpg';
             if (src.startsWith('data:') || src.startsWith('http://') || src.startsWith('https://')) return src;
@@ -470,7 +470,28 @@
               </div>
             </div>
           `;
-        }).join('');
+        };
+        newsGrid.innerHTML = ALL_NEWS_DATA.slice(0, 3).map(renderNewsCard).join('');
+        const archivedNews = ALL_NEWS_DATA.slice(3);
+        let newsArch = document.getElementById('newsArchiveSection');
+        if (archivedNews.length > 0) {
+          if (!newsArch) {
+            newsArch = document.createElement('div');
+            newsArch.id = 'newsArchiveSection';
+            newsArch.style.marginTop = '2.5rem';
+            newsGrid.parentElement.appendChild(newsArch);
+          }
+          newsArch.innerHTML = `
+            <details style="background:#F8FAFC;border:1px solid #E2E8F0;border-radius:1rem;padding:1.25rem 1.5rem;">
+              <summary style="cursor:pointer;font-weight:700;color:#1E3A8A;font-size:1.05rem;">
+                <i class="fas fa-archive" style="color:#F97316;margin-right:6px;"></i> News Archive (${archivedNews.length} older stories)
+              </summary>
+              <div class="grid-3" style="margin-top:1.5rem;">${archivedNews.map(renderNewsCard).join('')}</div>
+            </details>
+          `;
+        } else if (newsArch) {
+          newsArch.remove();
+        }
       } else if (newsGrid) {
         newsGrid.innerHTML = '<div style="text-align:center;padding:2rem;color:#64748B;grid-column:1/-1;">No news stories published yet.</div>';
       }
@@ -701,7 +722,7 @@
       const data = await apiFetchWithRetry('/newsletters', { maxRetries: 6, delayMs: 1200, emptyIsRetry: false });
       ALL_NEWSLETTERS_DATA = data || [];
       if (Array.isArray(data) && data.length > 0) {
-        grid.innerHTML = data.map(nl => {
+        const renderNewsletterCard = (nl) => {
           const pdfHref = (nl.pdfUrl && nl.pdfUrl.startsWith('data:')) ? `/api/newsletters/${nl.id}/pdf` : (nl.pdfUrl || '#');
           const pdfButton = nl.pdfUrl ? `
             <a href="${pdfHref}" target="_blank" onclick="event.stopPropagation()" style="display:inline-flex;align-items:center;gap:4px;color:#EF4444;font-size:0.8rem;font-weight:700;text-decoration:none;">
@@ -730,7 +751,28 @@
               </div>
             </div>
           `;
-        }).join('');
+        };
+        grid.innerHTML = data.slice(0, 3).map(renderNewsletterCard).join('');
+        const archivedNl = data.slice(3);
+        let nlArch = document.getElementById('newsletterArchiveSection');
+        if (archivedNl.length > 0) {
+          if (!nlArch) {
+            nlArch = document.createElement('div');
+            nlArch.id = 'newsletterArchiveSection';
+            nlArch.style.marginTop = '2.5rem';
+            grid.parentElement.appendChild(nlArch);
+          }
+          nlArch.innerHTML = `
+            <details style="background:#F8FAFC;border:1px solid #E2E8F0;border-radius:1rem;padding:1.25rem 1.5rem;">
+              <summary style="cursor:pointer;font-weight:700;color:#1E3A8A;font-size:1.05rem;">
+                <i class="fas fa-archive" style="color:#F97316;margin-right:6px;"></i> Newsletter Archive (${archivedNl.length} older issues)
+              </summary>
+              <div class="grid-3" style="margin-top:1.5rem;">${archivedNl.map(renderNewsletterCard).join('')}</div>
+            </details>
+          `;
+        } else if (nlArch) {
+          nlArch.remove();
+        }
       } else {
         grid.innerHTML = '<div style="text-align:center;padding:2rem;color:#64748B;grid-column:1/-1;">No published newsletters yet. Subscribe below to receive the next edition!</div>';
       }
